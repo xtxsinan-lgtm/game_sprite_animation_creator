@@ -1,0 +1,50 @@
+{
+  "_comment": "Tiered 2x HiDPI combat video specs (used by ai_studio_video_runner.py) and matching cut config (video_to_strips.py combat).",
+  "forbidden_terms": [
+    "glossy 3D"
+  ],
+  "jobs": [
+    {
+      "clip": "charge",
+      "duration": 4,
+      "first": "plates/cb_lancer.png",
+      "id": "cb_lancer_charge",
+      "last": "plates/cb_lancer.png",
+      "prompt": "Looping side-view treadmill battle animation of this armored lancer charging hard to the right at full rotary gallop. Fluid natural gallop strides, rider leaning forward with long straight lance leveled forward. 2D hand-painted ink-outline and matte wash illustration style matching the exact armor, weapon, colors, and lineweight of the input image. Strictly fixed locked side-profile treadmill camera (zero horizontal drift, zero pan, zero zoom). Pure solid flat magenta (#FF00FF) chroma-key background throughout every single frame, zero ground shadow, zero dust clouds, zero extra units. Exactly one horse with four legs, one rider, and one straight lance at all times. Silent, no audio needed.",
+      "tier": 1,
+      "uid": "cb_lancer"
+    },
+    {
+      "clip": "clash",
+      "duration": 4,
+      "first": "plates/cb_lancer.png",
+      "id": "cb_lancer_clash",
+      "last": "plates/cb_lancer.png",
+      "prompt": "Looping side-view mounted melee animation of this armored lancer fighting aggressively to the right. Mount shifts hooves in place while rider executes a crisp forward lance thrust and recovers smoothly to guard. 2D hand-painted ink-outline and matte wash illustration style matching input image identically. Strictly fixed locked side-profile treadmill camera (zero pan, zero zoom). Pure solid flat magenta (#FF00FF) chroma-key background throughout every single frame, zero ground shadow, zero dust clouds. Exactly one horse with four legs and one rider at all times. Silent, no audio needed.",
+      "tier": 1,
+      "uid": "cb_lancer"
+    }
+  ],
+  "clips": [
+    {
+      "clip": "charge",
+      "cyclic_refine": true,
+      "fps": 13,
+      "frames": 10,
+      "loop": true,
+      "uid": "cb_lancer",
+      "window_end": 72,
+      "window_start": 20
+    },
+    {
+      "clip": "clash",
+      "cyclic_refine": false,
+      "fps": 12,
+      "frames": 10,
+      "loop": true,
+      "uid": "cb_lancer",
+      "window_end": 82,
+      "window_start": 14
+    }
+  ]
+}

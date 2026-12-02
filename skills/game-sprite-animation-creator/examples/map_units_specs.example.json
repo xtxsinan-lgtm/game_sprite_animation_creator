@@ -1,0 +1,60 @@
+{
+  "_comment": "Two distinct genre examples (Medieval/Fantasy & Sci-Fi Mecha) demonstrating V3 8-clip state-machine specs.",
+  "forbidden_terms": [
+    "modern sneakers",
+    "neon glow",
+    "glossy plastic"
+  ],
+  "units": {
+    "unit_ranger_scout": {
+      "facing": 1,
+      "gait_tier": "6-flying-gallop",
+      "gallop_exempt": true,
+      "input": "plates/unit_ranger_scout.png",
+      "move_fps": 13,
+      "move_step": 2,
+      "period_range": [10, 20],
+      "prompts": {
+        "move": {
+          "duration": 8,
+          "text": "The first image is the exact first frame and the second image is the exact last frame of the video (a hooded forest ranger scout mounted on a light bay horse, holding a long wooden spear angled vertically, facing right). Hand-painted 2D ink-outline and matte watercolor game sprite animation matching the input image identically. Strict side view, completely locked static camera, zero pan, zero zoom, zero tilt, no cuts, no motion blur. Pure solid flat magenta (#FF00FF) chroma-key background throughout every single frame: zero ground, zero ground shadow, zero dust clouds, zero vignette, zero fade-to-black. Action: explosive full-speed flying gallop toward the right IN PLACE (treadmill style, centered at constant size). Starts from standstill into 5 rapid four-beat rotary gallop strides alternating extended reach and tight tucked four-hoof aerial suspension, then brakes smoothly back to the exact starting pose. CRITICAL PHYSICS: independent joint motion and delayed follow-through; rider head stays level looking straight forward; spear pivots smoothly to a 30-degree upward-forward slant keeping tip above horse ears. Keep every costume detail, color, and outline weight identical. Exactly one bay horse with four legs, one rider, and one straight spear at all times. Silent, no audio needed."
+        },
+        "ready": {
+          "duration": 5,
+          "text": "The first image is the exact first frame and the second image is the exact last frame of the video (a hooded forest ranger scout on a light bay horse standing still facing right). Hand-painted 2D ink-outline and matte watercolor game sprite animation matching the input image identically. Strict side view, completely locked static camera, zero pan, zero zoom, zero tilt. Pure solid flat magenta (#FF00FF) chroma-key background throughout every single frame: zero ground, zero ground shadow, zero dust clouds. Action: subtle living watchful idle standing IN PLACE: gentle breathing, horse flicks ears and swishes tail softly while hooves remain firmly planted, cloak hem ripples softly in the breeze. Smoothly return to the exact starting pose. Exactly one bay horse with four legs and one rider at all times. Silent, no audio needed."
+        },
+        "work": {
+          "duration": 7,
+          "text": "The first image is the exact first frame and the second image is the exact last frame of the video (a hooded forest ranger scout on a light bay horse standing still facing right). Hand-painted 2D ink-outline and matte watercolor game sprite animation matching the input image identically. Strict side view, completely locked static camera, zero pan, zero zoom, zero tilt. Pure solid flat magenta (#FF00FF) chroma-key background throughout every single frame: zero ground, zero ground shadow, zero dust clouds. Action: scouting action standing IN PLACE: keeping the spear steady in left hand, the ranger raises right hand to brow shading eyes and slowly scans the horizon right and left while the horse stands alertly, then lowers hand smoothly back to the exact starting pose. Exactly one bay horse with four legs and one rider at all times. Silent, no audio needed."
+        }
+      },
+      "ready_fps": 6,
+      "work_fps": 6
+    },
+    "unit_heavy_mech": {
+      "facing": 1,
+      "gait_tier": "0-heavy-walker",
+      "gallop_exempt": false,
+      "input": "plates/unit_heavy_mech.png",
+      "move_fps": 7,
+      "move_step": 3,
+      "period_range": [24, 48],
+      "prompts": {
+        "move": {
+          "duration": 8,
+          "text": "The first image is the exact first frame and the second image is the exact last frame of the video (an olive-drab bipedal armored dieselpunk walker mech with dual shoulder cannons standing still facing right). 2D cel-ink matte gouache game sprite animation matching the input image identically (no glossy plastic, no neon glow). Strict side view, completely locked static camera, zero pan, zero zoom, zero tilt, no cuts, no motion blur. Pure solid flat magenta (#FF00FF) chroma-key background throughout every single frame: zero ground, zero ground shadow, zero dust clouds, zero particles. Action: heavy mechanical hydraulic walk cycle toward the right IN PLACE (treadmill style, centered at constant size). Starts from standstill into 4 deliberate armored strides with crisp ankle/knee piston articulation and gyro-stabilized upper chassis (rigid armor plates pivot strictly at mechanical joints, zero rubbery bending), then halts smoothly back in the exact starting pose. Exactly one bipedal mech with two legs and two shoulder cannons at all times. Silent, no audio needed."
+        },
+        "ready": {
+          "duration": 4,
+          "text": "The first image is the exact first frame and the second image is the exact last frame of the video (an olive-drab bipedal walker mech standing still facing right). 2D cel-ink matte gouache game sprite animation matching the input image identically. Strict side view, completely locked static camera, zero pan, zero zoom. Pure solid flat magenta (#FF00FF) chroma-key background throughout every single frame: zero ground, zero ground shadow, zero dust clouds. Action: subtle powered standby idle standing IN PLACE: tiny hydraulic knee settle, antenna oscillation, sensor pod slight tilt, feet welded strictly to ground line. Return smoothly to exact starting pose. Exactly one mech with two legs at all times. Silent, no audio needed."
+        },
+        "work": {
+          "duration": 6,
+          "text": "The first image is the exact first frame and the second image is the exact last frame of the video (an olive-drab bipedal walker mech standing still facing right). 2D cel-ink matte gouache game sprite animation matching the input image identically. Strict side view, completely locked static camera, zero pan, zero zoom. Pure solid flat magenta (#FF00FF) chroma-key background throughout every single frame: zero ground, zero ground shadow, zero dust clouds. Action: radar scan and artillery brace standing IN PLACE: upper hull rotates sensors forward, shoulder cannons elevate slightly with two crisp recoil pumps, then smoothly return to exact starting resting pose. Exactly one mech with two legs and two cannons at all times. Silent, no audio needed."
+        }
+      },
+      "ready_fps": 5,
+      "work_fps": 6
+    }
+  }
+}

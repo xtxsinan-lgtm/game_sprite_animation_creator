@@ -1,0 +1,31 @@
+{
+  "_comment": "Dual-keyframe morph transitions: ALWAYS generate both forward [A,B] and reverse [B,A] separately — NEVER reverse-play a video!",
+  "jobs": [
+    {
+      "duration": 4,
+      "first": "plates/mobile_rig.png",
+      "fps": 12,
+      "frames": 16,
+      "id": "outpost_unpack",
+      "last": "plates/deployed_outpost.png",
+      "out_file": "morph_outpost_unpack.webp",
+      "prompt": "Animate a mobile expedition rig unpacking and deploying into a settled outpost. Starting from the exact wheeled rig at center, the wheels retract as the core shelter settles firmly onto the ground, side modules smoothly unfold left and right, perimeter fence panels assemble cleanly around the compound, and the beacon lantern lights up. 2D hand-painted ink-outline and matte wash style matching both input images identically. Strictly fixed locked isometric camera (zero pan, zero zoom, zero tilt). Pure solid flat magenta (#FF00FF) chroma-key background throughout every single frame, zero ground shadow, zero dust clouds, zero vignette, zero fade-to-black. Smoothly transition from the exact first frame to the exact last frame. Silent, no audio needed.",
+      "ref_side": "end",
+      "ref_sprite": "deployed_outpost.webp",
+      "target_w": 320
+    },
+    {
+      "duration": 4,
+      "first": "plates/deployed_outpost.png",
+      "fps": 12,
+      "frames": 16,
+      "id": "outpost_pack",
+      "last": "plates/mobile_rig.png",
+      "out_file": "morph_outpost_pack.webp",
+      "prompt": "Animate a settled outpost packing up into a single mobile wheeled expedition rig ready to move. Starting from the exact deployed outpost, the beacon lantern dims, perimeter fence panels dismantle inward, side modules collapse neatly into stowed bundles loaded onto the hull, and the central shelter lifts cleanly onto its four-wheeled chassis, arriving smoothly at the exact final rig frame. 2D hand-painted ink-outline and matte wash style matching both input images identically. Strictly fixed locked isometric camera (zero pan, zero zoom, zero tilt). Pure solid flat magenta (#FF00FF) chroma-key background throughout every single frame, zero ground shadow, zero dust clouds, zero vignette, zero fade-to-black. Smoothly transition from the exact first frame to the exact last frame. Silent, no audio needed.",
+      "ref_side": "start",
+      "ref_sprite": "deployed_outpost.webp",
+      "target_w": 320
+    }
+  ]
+}

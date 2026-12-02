@@ -1,0 +1,525 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sprite Animation &amp; State-Machine Inspector</title>
+  <style>
+    :root {
+      --bg: #1c1917; --panel: #26221f; --border: #3d3630;
+      --text: #f3ede2; --muted: #a99f91; --accent: #d99b43;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+    header { position: sticky; top: 0; z-index: 10; background: var(--panel); border-bottom: 1px solid var(--border); padding: 10px 14px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    header h1 { font-size: 15px; margin: 0 8px 0 0; color: var(--accent); }
+    button, select, input[type="search"], input[type="color"] { background: #322c27; color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 4px 9px; font-size: 12px; cursor: pointer; }
+    button:hover { border-color: var(--accent); }
+    button.active { background: var(--accent); color: #1b1610; border-color: var(--accent); font-weight: 600; }
+    label.ctl { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; }
+    .pill { background: #362f29; border: 1px solid var(--border); border-radius: 99px; padding: 2px 9px; font-size: 11px; color: var(--muted); }
+    .dropbar { padding: 10px 14px; background: #211d1a; border-bottom: 1px dashed var(--border); display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 12px; color: var(--muted); }
+    .dropbar code { color: var(--accent); }
+    main.grid { padding: 14px; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; }
+    .card-head { padding: 7px 10px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+    .card-head strong { font-size: 12.5px; word-break: break-all; }
+    .stage { position: relative; display: flex; align-items: center; justify-content: center; padding: 8px; min-height: 170px; cursor: pointer; }
+    .stage canvas { max-width: 100%; height: auto; display: block; image-rendering: auto; }
+    .surf-paper { background: #e6d8b9; }
+    .surf-dark { background: #1c1814; }
+    .surf-sky { background: #9db8cc; }
+    .surf-checker {
+      background-color: #d8d8d8;
+      background-image: linear-gradient(45deg, #b8b8b8 25%, transparent 25%),
+        linear-gradient(-45deg, #b8b8b8 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #b8b8b8 75%),
+        linear-gradient(-45deg, transparent 75%, #b8b8b8 75%);
+      background-size: 16px 16px;
+      background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+    }
+    .card-clips { padding: 6px 8px; display: flex; flex-wrap: wrap; gap: 4px; border-top: 1px solid var(--border); }
+    .card-clips button { font-size: 11px; padding: 2px 6px; }
+    .card-foot { padding: 4px 10px 7px; font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; }
+    .modal { position: fixed; inset: 0; background: rgba(0,0,0,0.72); display: none; align-items: center; justify-content: center; z-index: 50; padding: 18px; }
+    .modal.open { display: flex; }
+    .dialog { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; width: min(1160px, 96vw); max-height: 92vh; display: flex; flex-direction: column; overflow: hidden; }
+    .dlg-head { padding: 10px 14px; border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+    .dlg-body { padding: 14px; overflow: auto; display: flex; flex-direction: column; gap: 12px; }
+    .compare-row { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
+    .compare-box { flex: 1 1 320px; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; text-align: center; }
+    .compare-box .lbl { background: #302a24; padding: 4px 8px; font-size: 11px; color: var(--muted); }
+    .frames-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 8px; }
+    .fcell { border: 1px solid var(--border); border-radius: 6px; overflow: hidden; cursor: pointer; text-align: center; }
+    .fcell.cur { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(217,155,67,0.35); }
+    .fcell .flbl { font-size: 10.5px; padding: 2px 4px; background: #2d2722; color: var(--muted); }
+    .fcell canvas { width: 100%; height: auto; display: block; }
+    .kv { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: var(--muted); }
+    .kv span b { color: var(--text); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Sprite Animation Inspector</h1>
+    <span class="pill" id="statusPill">Ready — load folder or pass ?meta=</span>
+    <input type="search" id="searchInput" placeholder="Filter unit ID..." />
+    <select id="clipFilter"><option value="all">All clips</option></select>
+    <label class="ctl">Speed <input type="range" id="speedRange" min="0.25" max="2" step="0.25" value="1" /><span id="speedVal">1×</span></label>
+    <button id="pauseBtn">⏸ Pause</button>
+    <button id="flipBtn">⇄ Flip</button>
+    <button id="anchorBtn" class="active">✛ Anchor</button>
+    <select id="surfaceSel">
+      <option value="surf-paper">Surface: Parchment</option>
+      <option value="surf-checker" selected>Surface: Checker</option>
+      <option value="surf-dark">Surface: Dark</option>
+      <option value="surf-sky">Surface: Sky</option>
+      <option value="custom">Surface: Custom</option>
+    </select>
+    <input type="color" id="customColor" value="#d8cfb8" title="Custom background color" />
+  </header>
+
+  <div class="dropbar">
+    <span><strong>Open local folder:</strong> <input type="file" id="folderInput" webkitdirectory multiple /></span>
+    <span><strong>Before folder (optional diff):</strong> <input type="file" id="beforeInput" webkitdirectory multiple /></span>
+    <span>URL params: <code>?meta=path/to/unit_frames.json&amp;base=path/to/strips/&amp;before=path/to/old/</code></span>
+  </div>
+
+  <main class="grid" id="grid"></main>
+
+  <!-- Frame-by-frame & Before/After inspector modal -->
+  <div class="modal" id="modal">
+    <div class="dialog">
+      <div class="dlg-head">
+        <strong id="mTitle">Inspector</strong>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <button id="mPlay">⏸ Pause</button>
+          <button id="mPrev">◀ Prev</button>
+          <button id="mNext">Next ▶</button>
+          <label class="ctl">Zoom
+            <select id="mZoom"><option value="1">1×</option><option value="2" selected>2×</option><option value="3">3×</option><option value="4">4×</option></select>
+          </label>
+          <button id="mSimBtn">▶ V3 FSM Sim</button>
+          <button id="mClose">✕ Close (Esc)</button>
+        </div>
+      </div>
+      <div class="dlg-body">
+        <div class="kv" id="mMeta"></div>
+        <div id="fsmBar" style="display:none;gap:6px;flex-wrap:wrap;align-items:center;">
+          <button data-fsm="idle">Idle (S0)</button>
+          <button data-fsm="ready">Select (ready)</button>
+          <button data-fsm="move">Move (glide)</button>
+          <button data-fsm="work">Work</button>
+          <span class="pill" id="fsmStatePill">clip: idle #0</span>
+        </div>
+        <div class="compare-row" id="mCompare"></div>
+        <div class="frames-strip" id="mFrames"></div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { createAnimState, stepUnitAnimState, rigidSelectPose } from '../runtime/sprite_state_machine.js';
+
+    const state = {
+      units: {},            // {uid: {clip: meta}}
+      images: new Map(),    // filename -> HTMLImageElement
+      beforeImages: new Map(),
+      baseUrl: '',
+      beforeUrl: '',
+      activeClip: {},       // uid -> clip name
+      paused: false,
+      flip: false,
+      showAnchor: true,
+      speed: 1,
+      surface: 'surf-checker',
+      customBg: '#d8cfb8',
+      cards: [],
+      modal: null,          // {uid, clip, frame, paused, zoom, fsmMode, fsm, want, selT0, glideX}
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const applySurface = (el) => {
+      el.classList.remove('surf-paper', 'surf-checker', 'surf-dark', 'surf-sky');
+      if (state.surface === 'custom') {
+        el.style.background = state.customBg;
+      } else {
+        el.style.background = '';
+        el.classList.add(state.surface);
+      }
+    };
+
+    function loadImgUrl(url) {
+      return new Promise((resolve) => {
+        const im = new Image();
+        im.onload = () => resolve(im);
+        im.onerror = () => resolve(null);
+        im.src = url;
+      });
+    }
+
+    function normalizeMeta(raw) {
+      if (raw && raw.units && typeof raw.units === 'object') return raw.units;
+      // Support morph_frames.json ({name: {file, frames, w, h, fps, cx, cy}})
+      const out = {};
+      for (const [k, v] of Object.entries(raw || {})) {
+        if (!v || typeof v !== 'object') continue;
+        if (typeof v.frames === 'number' && typeof v.w === 'number') {
+          out[k] = {
+            morph: {
+              frames: v.frames, w: v.w, h: v.h, fps: v.fps || 12, loop: !!v.loop,
+              anchor_x: v.cx != null ? v.cx : (v.anchor_x ?? 0.5),
+              anchor_y: v.cy != null ? v.cy : (v.anchor_y ?? 0.5),
+              facing: v.facing || 1, file: v.file,
+            },
+          };
+        } else {
+          out[k] = v;
+        }
+      }
+      return out;
+    }
+
+    function fileFor(uid, clip, m) {
+      return m.file || `${uid}_${clip}.webp`;
+    }
+
+    async function getImg(map, baseUrl, fname) {
+      if (map.has(fname)) return map.get(fname);
+      if (!baseUrl) return null;
+      const im = await loadImgUrl(baseUrl.replace(/\/?$/, '/') + fname);
+      if (im) map.set(fname, im);
+      return im;
+    }
+
+    function drawFrameCanvas(canvas, img, m, fi, { zoom = 1, flip = false, showAnchor = true, lift = 0, offsetX = 0 } = {}) {
+      const cw = Math.max(1, Math.round(m.w * zoom));
+      const ch = Math.max(1, Math.round(m.h * zoom));
+      if (canvas.width !== cw || canvas.height !== ch) {
+        canvas.width = cw;
+        canvas.height = ch;
+        canvas.style.aspectRatio = `${cw} / ${ch}`;
+      }
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, cw, ch);
+      if (!img) return;
+      const ax = (m.anchor_x ?? 0.5) * cw;
+      const ay = (m.anchor_y ?? 0.98) * ch;
+      if (showAnchor) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(220, 60, 40, 0.72)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(0, ay); ctx.lineTo(cw, ay);
+        ctx.moveTo(ax + offsetX, 0); ctx.lineTo(ax + offsetX, ch);
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.save();
+      ctx.translate(ax + offsetX, ay - lift);
+      if (flip) ctx.scale(-1, 1);
+      ctx.drawImage(img, fi * m.w, 0, m.w, m.h, -ax, -ay, cw, ch);
+      ctx.restore();
+    }
+
+    function computeFrameDrift(img, m) {
+      if (!img || m.frames < 2) return 'single frame';
+      const cv = document.createElement('canvas');
+      cv.width = m.w; cv.height = m.h;
+      const ctx = cv.getContext('2d', { willReadFrequently: true });
+      const bots = [];
+      for (let i = 0; i < m.frames; i++) {
+        ctx.clearRect(0, 0, m.w, m.h);
+        ctx.drawImage(img, i * m.w, 0, m.w, m.h, 0, 0, m.w, m.h);
+        const d = ctx.getImageData(0, 0, m.w, m.h).data;
+        let maxY = 0;
+        for (let y = m.h - 1; y >= 0; y--) {
+          let hit = false;
+          for (let x = 0; x < m.w; x++) if (d[(y * m.w + x) * 4 + 3] > 60) { hit = true; break; }
+          if (hit) { maxY = y; break; }
+        }
+        bots.push(maxY);
+      }
+      const spread = Math.max(...bots) - Math.min(...bots);
+      return `footY range: [${Math.min(...bots)}..${Math.max(...bots)}] (spread ${spread}px)`;
+    }
+
+    function rebuildGrid() {
+      const grid = $('grid');
+      grid.innerHTML = '';
+      state.cards = [];
+      const q = $('searchInput').value.trim().toLowerCase();
+      const clipF = $('clipFilter').value;
+      const allClips = new Set();
+
+      const uids = Object.keys(state.units).sort();
+      for (const uid of uids) {
+        const clips = state.units[uid];
+        Object.keys(clips).forEach((c) => allClips.add(c));
+        if (q && !uid.toLowerCase().includes(q)) continue;
+        if (clipF !== 'all' && !clips[clipF]) continue;
+        const chosen = (clipF !== 'all' && clips[clipF]) ? clipF : (state.activeClip[uid] && clips[state.activeClip[uid]] ? state.activeClip[uid] : (clips.move ? 'move' : (clips.charge ? 'charge' : Object.keys(clips).sort()[0])));
+        state.activeClip[uid] = chosen;
+
+        const card = document.createElement('section');
+        card.className = 'card';
+        const head = document.createElement('div');
+        head.className = 'card-head';
+        head.innerHTML = `<strong>${uid}</strong><span class="pill">${Object.keys(clips).length} clips</span>`;
+        const stage = document.createElement('div');
+        stage.className = 'stage';
+        applySurface(stage);
+        const canvas = document.createElement('canvas');
+        stage.appendChild(canvas);
+        stage.onclick = () => openModal(uid, state.activeClip[uid]);
+
+        const clipBar = document.createElement('div');
+        clipBar.className = 'card-clips';
+        for (const c of Object.keys(clips).sort()) {
+          const b = document.createElement('button');
+          b.textContent = c;
+          if (c === chosen) b.classList.add('active');
+          b.onclick = () => {
+            state.activeClip[uid] = c;
+            clipBar.querySelectorAll('button').forEach((x) => x.classList.toggle('active', x === b));
+          };
+          clipBar.appendChild(b);
+        }
+        const foot = document.createElement('div');
+        foot.className = 'card-foot';
+        card.append(head, stage, clipBar, foot);
+        grid.appendChild(card);
+        state.cards.push({ uid, canvas, stage, foot });
+      }
+
+      const sel = $('clipFilter');
+      const cur = sel.value;
+      sel.innerHTML = '<option value="all">All clips</option>' + [...allClips].sort().map((c) => `<option value="${c}">${c}</option>`).join('');
+      if ([...allClips].includes(cur)) sel.value = cur;
+      $('statusPill').textContent = `${state.cards.length} / ${uids.length} unit(s)`;
+    }
+
+    async function openModal(uid, clip) {
+      const clips = state.units[uid];
+      const m = clips[clip];
+      state.modal = {
+        uid, clip, frame: 0, acc: 0, paused: false,
+        zoom: Number($('mZoom').value) || 2,
+        fsmMode: false, fsm: createAnimState(), want: 'idle', selT0: 0, glideX: 0,
+      };
+      $('mTitle').textContent = `${uid} · ${clip}`;
+      $('mPlay').textContent = '⏸ Pause';
+      $('mSimBtn').classList.remove('active');
+      $('mSimBtn').style.display = clips.ready ? '' : 'none';
+      $('fsmBar').style.display = 'none';
+
+      const fname = fileFor(uid, clip, m);
+      const img = await getImg(state.images, state.baseUrl, fname);
+      const oldImg = await getImg(state.beforeImages, state.beforeUrl, fname);
+      const drift = computeFrameDrift(img, m);
+      $('mMeta').innerHTML = [
+        `<span><b>frames:</b> ${m.frames}</span>`,
+        `<span><b>size:</b> ${m.w}×${m.h}</span>`,
+        `<span><b>fps:</b> ${m.fps || 0}</span>`,
+        `<span><b>loop:</b> ${m.loop !== false}</span>`,
+        `<span><b>anchor:</b> (${m.anchor_x}, ${m.anchor_y})</span>`,
+        m.scale != null ? `<span><b>scale:</b> ${m.scale}</span>` : '',
+        m.ref_h != null ? `<span><b>ref:</b> ${m.ref_w}×${m.ref_h}</span>` : '',
+        `<span><b>${drift}</b></span>`,
+      ].filter(Boolean).join('');
+
+      const cmp = $('mCompare');
+      cmp.innerHTML = '';
+      if (oldImg) {
+        const b = document.createElement('div');
+        b.className = 'compare-box';
+        b.innerHTML = '<div class="lbl">BEFORE (Legacy)</div>';
+        const st = document.createElement('div'); st.className = 'stage'; applySurface(st);
+        const cv = document.createElement('canvas'); cv.id = 'mBeforeCv';
+        st.appendChild(cv); b.appendChild(st); cmp.appendChild(b);
+      }
+      const after = document.createElement('div');
+      after.className = 'compare-box';
+      after.innerHTML = `<div class="lbl">${oldImg ? 'AFTER (New)' : 'LIVE PREVIEW'}</div>`;
+      const stA = document.createElement('div'); stA.className = 'stage'; applySurface(stA);
+      const cvA = document.createElement('canvas'); cvA.id = 'mAfterCv';
+      stA.appendChild(cvA); after.appendChild(stA); cmp.appendChild(after);
+
+      const stripBox = $('mFrames');
+      stripBox.innerHTML = '';
+      for (let i = 0; i < m.frames; i++) {
+        const cell = document.createElement('div');
+        cell.className = 'fcell' + (i === 0 ? ' cur' : '');
+        const stF = document.createElement('div'); applySurface(stF);
+        const cvF = document.createElement('canvas');
+        drawFrameCanvas(cvF, img, m, i, { zoom: 1, flip: state.flip, showAnchor: state.showAnchor });
+        stF.appendChild(cvF);
+        const lbl = document.createElement('div'); lbl.className = 'flbl'; lbl.textContent = `#${i}`;
+        cell.append(stF, lbl);
+        cell.onclick = () => {
+          state.modal.paused = true;
+          state.modal.frame = i;
+          $('mPlay').textContent = '▶ Play';
+        };
+        stripBox.appendChild(cell);
+      }
+      $('modal').classList.add('open');
+    }
+
+    async function loadFileList(files, targetMap, parseMeta) {
+      let metaObj = null;
+      const list = [...files].sort((a, b) => a.name.localeCompare(b.name));
+      for (const f of list) {
+        if (parseMeta && f.name.endsWith('.json') && !f.name.includes('report')) {
+          try {
+            const parsed = JSON.parse(await f.text());
+            if (!metaObj || f.name.includes('frames')) metaObj = parsed;
+          } catch {}
+        } else if (/\.(webp|png|jpe?g)$/i.test(f.name)) {
+          const url = URL.createObjectURL(f);
+          const im = await loadImgUrl(url);
+          if (im) targetMap.set(f.name, im);
+        }
+      }
+      return metaObj;
+    }
+
+    $('folderInput').onchange = async (e) => {
+      state.images.clear();
+      state.baseUrl = '';
+      const raw = await loadFileList(e.target.files, state.images, true);
+      if (!raw) { $('statusPill').textContent = 'No frames JSON found in folder'; return; }
+      state.units = normalizeMeta(raw);
+      rebuildGrid();
+    };
+    $('beforeInput').onchange = async (e) => {
+      state.beforeImages.clear();
+      state.beforeUrl = '';
+      await loadFileList(e.target.files, state.beforeImages, false);
+      $('statusPill').textContent += ` (+${state.beforeImages.size} before imgs)`;
+    };
+
+    $('searchInput').oninput = rebuildGrid;
+    $('clipFilter').onchange = rebuildGrid;
+    $('speedRange').oninput = (e) => { state.speed = Number(e.target.value); $('speedVal').textContent = `${state.speed}×`; };
+    $('pauseBtn').onclick = () => { state.paused = !state.paused; $('pauseBtn').textContent = state.paused ? '▶ Play' : '⏸ Pause'; };
+    $('flipBtn').onclick = () => { state.flip = !state.flip; $('flipBtn').classList.toggle('active', state.flip); };
+    $('anchorBtn').onclick = () => { state.showAnchor = !state.showAnchor; $('anchorBtn').classList.toggle('active', state.showAnchor); };
+    $('surfaceSel').onchange = (e) => { state.surface = e.target.value; document.querySelectorAll('.stage, .fcell > div:first-child').forEach(applySurface); };
+    $('customColor').oninput = (e) => { state.customBg = e.target.value; $('surfaceSel').value = 'custom'; state.surface = 'custom'; document.querySelectorAll('.stage, .fcell > div:first-child').forEach(applySurface); };
+
+    $('mClose').onclick = () => { $('modal').classList.remove('open'); state.modal = null; };
+    $('mPlay').onclick = () => { if (!state.modal) return; state.modal.paused = !state.modal.paused; $('mPlay').textContent = state.modal.paused ? '▶ Play' : '⏸ Pause'; };
+    $('mPrev').onclick = () => { if (!state.modal) return; const n = state.units[state.modal.uid][state.modal.clip].frames; state.modal.paused = true; state.modal.frame = (state.modal.frame - 1 + n) % n; $('mPlay').textContent = '▶ Play'; };
+    $('mNext').onclick = () => { if (!state.modal) return; const n = state.units[state.modal.uid][state.modal.clip].frames; state.modal.paused = true; state.modal.frame = (state.modal.frame + 1) % n; $('mPlay').textContent = '▶ Play'; };
+    $('mZoom').onchange = (e) => { if (state.modal) state.modal.zoom = Number(e.target.value) || 2; };
+    $('mSimBtn').onclick = () => {
+      if (!state.modal) return;
+      state.modal.fsmMode = !state.modal.fsmMode;
+      state.modal.fsm = createAnimState();
+      state.modal.want = 'idle';
+      $('mSimBtn').classList.toggle('active', state.modal.fsmMode);
+      $('fsmBar').style.display = state.modal.fsmMode ? 'flex' : 'none';
+    };
+    document.querySelectorAll('#fsmBar button[data-fsm]').forEach((b) => {
+      b.onclick = () => {
+        if (!state.modal) return;
+        state.modal.want = b.dataset.fsm;
+        if (b.dataset.fsm === 'ready') state.modal.selT0 = performance.now() / 1000;
+        document.querySelectorAll('#fsmBar button[data-fsm]').forEach((x) => x.classList.toggle('active', x === b));
+      };
+    });
+    window.addEventListener('keydown', (e) => {
+      if (!state.modal) return;
+      if (e.key === 'Escape') $('mClose').click();
+      else if (e.key === ' ') { e.preventDefault(); $('mPlay').click(); }
+      else if (e.key === 'ArrowLeft') $('mPrev').click();
+      else if (e.key === 'ArrowRight') $('mNext').click();
+    });
+
+    // Main animation loop
+    let lastTs = performance.now();
+    let clock = 0;
+    function tick(now) {
+      const dt = Math.min(0.1, (now - lastTs) / 1000);
+      lastTs = now;
+      if (!state.paused) clock += dt * state.speed;
+
+      for (const c of state.cards) {
+        const clip = state.activeClip[c.uid];
+        const m = state.units[c.uid][clip];
+        const fname = fileFor(c.uid, clip, m);
+        const img = state.images.get(fname);
+        if (!img && state.baseUrl && !c._fetching) {
+          c._fetching = true;
+          getImg(state.images, state.baseUrl, fname).finally(() => { c._fetching = false; });
+        }
+        const fps = m.fps || 1;
+        const fi = m.frames > 1 ? Math.floor(clock * fps) % m.frames : 0;
+        drawFrameCanvas(c.canvas, img, m, fi, { zoom: 1, flip: state.flip, showAnchor: state.showAnchor });
+        c.foot.textContent = `${clip}: ${fi + 1}/${m.frames} @ ${m.fps || 0}fps (${m.w}×${m.h})`;
+      }
+
+      if (state.modal) {
+        const md = state.modal;
+        const clips = state.units[md.uid];
+        const cvA = $('mAfterCv');
+        const cvB = $('mBeforeCv');
+        if (md.fsmMode) {
+          const res = stepUnitAnimState(md.fsm, {
+            byAnim: clips,
+            isSel: md.want === 'ready',
+            sliding: md.want === 'move',
+            working: md.want === 'work',
+            timeSec: now / 1000,
+          });
+          const m = clips[res.anim];
+          const fname = fileFor(md.uid, res.anim, m);
+          const img = state.images.get(fname);
+          if (!img && state.baseUrl) getImg(state.images, state.baseUrl, fname);
+          const lift = md.want === 'ready' ? rigidSelectPose(now / 1000 - md.selT0).lift : 0;
+          if (md.want === 'move') md.glideX = ((md.glideX + dt * 60 + 80) % 160) - 80;
+          else md.glideX *= 0.85;
+          drawFrameCanvas(cvA, img, m, res.frame, { zoom: md.zoom, flip: state.flip, showAnchor: state.showAnchor, lift, offsetX: md.glideX });
+          $('fsmStatePill').textContent = `clip: ${res.anim} #${res.frame + 1}/${m.frames}`;
+        } else {
+          const m = clips[md.clip];
+          if (!md.paused && m.frames > 1) {
+            md.acc += dt * state.speed;
+            const step = 1 / Math.max(1, m.fps || 6);
+            if (md.acc >= step) {
+              md.acc -= step;
+              md.frame = (md.frame + 1) % m.frames;
+            }
+          }
+          const fname = fileFor(md.uid, md.clip, m);
+          const img = state.images.get(fname);
+          drawFrameCanvas(cvA, img, m, md.frame, { zoom: md.zoom, flip: state.flip, showAnchor: state.showAnchor });
+          if (cvB) {
+            const oldImg = state.beforeImages.get(fname);
+            const oldF = oldImg ? Math.min(md.frame, Math.max(0, Math.floor(oldImg.naturalWidth / Math.max(1, m.w)) - 1)) : 0;
+            drawFrameCanvas(cvB, oldImg, m, oldF, { zoom: md.zoom, flip: state.flip, showAnchor: state.showAnchor });
+          }
+          const cells = $('mFrames').children;
+          for (let i = 0; i < cells.length; i++) cells[i].classList.toggle('cur', i === md.frame);
+        }
+      }
+      requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+
+    // Optional auto-load via URL query parameters
+    const params = new URLSearchParams(location.search);
+    const metaParam = params.get('meta');
+    if (metaParam) {
+      state.baseUrl = params.get('base') || metaParam.replace(/[^/]+$/, '');
+      state.beforeUrl = params.get('before') || '';
+      fetch(metaParam).then((r) => r.json()).then((raw) => {
+        state.units = normalizeMeta(raw);
+        rebuildGrid();
+      }).catch((err) => {
+        $('statusPill').textContent = `Load error: ${err.message}`;
+      });
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Local private configs (e.g. custom AI Studio endpoints)
+*.local.json
+endpoints.json
+
+# Working / intermediate media artifacts
+work/
+_workbench/
+tmp/
+*.tmp
+*.npz
+*.mp4
+*.mov
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

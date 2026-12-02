@@ -1,0 +1,13 @@
+{
+  "_comment": "Copy to endpoints.local.json (gitignored) and customize hosts/models in priority order. Never commit private/internal hostnames to public repos.",
+  "endpoints": [
+    {
+      "host": "aistudio.google.com",
+      "model": "gemini-omni-1.2-flash"
+    },
+    {
+      "host": "aistudio.google.com",
+      "model": "gemini-omni-1.1-flash"
+    }
+  ]
+}

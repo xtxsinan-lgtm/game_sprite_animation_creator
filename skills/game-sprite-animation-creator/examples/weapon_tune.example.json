@@ -1,0 +1,22 @@
+{
+  "_comment": "Per-unit, per-action shaft-length post-processing (units are output strip pixels, e.g. 2x HiDPI).",
+  "cb_spearman": {
+    "clash": {
+      "angle": [-45, 45],
+      "band": 9,
+      "ext": 80,
+      "head_w": 14,
+      "tight_x": true,
+      "trim": 40
+    },
+    "idle": {
+      "ext": 55,
+      "frames": {
+        "0": {
+          "axis": [120, 260, 280, 140],
+          "lock_axis": true
+        }
+      }
+    }
+  }
+}
