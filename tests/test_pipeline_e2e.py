@@ -442,6 +442,37 @@ def test_installer_and_port_picker(tmp: Path) -> None:
     print(f"[PASS] test_installer_and_port_picker (port={port})")
 
 
+def test_atlas_packing_extrusion_and_foot_jitter(tmp: Path) -> None:
+    import pack_atlas as pa
+
+    # Build 3 frames: 2 identical hold frames + 1 shifted frame to verify dedup aliasing & extrusion
+    f0 = draw_character_rgba(160, 180, color=(94, 122, 86))
+    f1 = f0.copy()
+    f2 = draw_character_rgba(160, 180, leg_shift=10.0, color=(94, 122, 86))
+    frames = [
+        {"key": "u/idle/000", "clip": "u/idle", "rgba": f0, "pivot": {"x": 0.5, "y": 1.0}},
+        {"key": "u/idle/001", "clip": "u/idle", "rgba": f1, "pivot": {"x": 0.5, "y": 1.0}},
+        {"key": "u/move/000", "clip": "u/move", "rgba": f2, "pivot": {"x": 0.5, "y": 1.0}},
+    ]
+    canvas, meta = pa.pack_atlas(frames, extrude=2, padding=2, pot=True, dedup=True, engine="pixi")
+    w, h = meta["meta"]["size"]["w"], meta["meta"]["size"]["h"]
+    assert (w & (w - 1)) == 0 and (h & (h - 1)) == 0, f"Atlas not PoT: {w}x{h}"
+    assert meta["meta"]["unique_frames"] == 2 and meta["meta"]["aliased_duplicates"] == 1
+    assert meta["frames"]["u/idle/000"]["frame"] == meta["frames"]["u/idle/001"]["frame"]
+    # Verify 2px border extrusion replicated edge pixels cleanly
+    r0 = meta["frames"]["u/idle/000"]["frame"]
+    assert np.array_equal(canvas[r0["y"] - 1, r0["x"] : r0["x"] + r0["w"]], canvas[r0["y"], r0["x"] : r0["x"] + r0["w"]])
+
+    # Foot baseline jitter check: steady grounded frames vs bouncing frame
+    jm_ok = qa.foot_jitter_metrics([f0, f1])
+    assert jm_ok["foot_y_span_px"] == 0.0
+    bounced = np.zeros_like(f0)
+    bounced[:-8] = f0[8:]
+    jm_bad = qa.foot_jitter_metrics([f0, bounced])
+    assert jm_bad["foot_y_span_px"] >= 7.0
+    print("[PASS] test_atlas_packing_extrusion_and_foot_jitter")
+
+
 def main() -> int:
     qa.run_self_tests()
     with tempfile.TemporaryDirectory(prefix="sprite_creator_test_") as td:
@@ -452,6 +483,7 @@ def main() -> int:
         test_video_pipeline_all_3_modes(tmp)
         test_prompt_linter_and_examples(tmp)
         test_installer_and_port_picker(tmp)
+        test_atlas_packing_extrusion_and_foot_jitter(tmp)
     print("\n=== ALL E2E TESTS PASSED ===")
     return 0
 

@@ -93,6 +93,26 @@ def loop_violations(
     return out
 
 
+def foot_jitter_metrics(frames: list[np.ndarray], alpha_thr: int = 127) -> dict[str, float]:
+    """Measure ground-baseline (max opaque y) and horizontal centroid jitter across frames (in px)."""
+    foot_ys: list[float] = []
+    cxs: list[float] = []
+    for f in frames:
+        ys, xs = np.where(f[..., 3] > alpha_thr)
+        if ys.size == 0:
+            continue
+        foot_ys.append(float(ys.max()))
+        cxs.append(float(xs.mean()))
+    if len(foot_ys) < 2:
+        return {"foot_y_span_px": 0.0, "foot_y_step_max_px": 0.0, "cx_span_px": 0.0}
+    steps = [abs(foot_ys[i] - foot_ys[i - 1]) for i in range(1, len(foot_ys))]
+    return {
+        "foot_y_span_px": round(max(foot_ys) - min(foot_ys), 2),
+        "foot_y_step_max_px": round(max(steps), 2),
+        "cx_span_px": round(max(cxs) - min(cxs), 2),
+    }
+
+
 def wheel_spin_metrics(frames: list[np.ndarray]) -> dict[str, Any]:
     """Measure static upper chassis vs active rotating wheel annulus across RGBA frames."""
     n = len(frames)

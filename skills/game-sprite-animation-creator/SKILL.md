@@ -182,6 +182,16 @@ All 3 modes share vectorized chroma keying ([`chroma_key.py`](./scripts/chroma_k
     --idle wagon_idle.png --config work/wheels.json \
     --out work/stage/ --id my_wagon --frames 8 --fps 8
   ```
+- **GPU Texture Atlas Packing, Extrusion & Multi-Engine Export (PixiJS / Phaser / Godot / Unity):**
+  ```sh
+  python3 scripts/pack_atlas.py \
+    --dir work/stage/ --meta work/stage/unit_frames.json \
+    --out-img work/atlas/units_atlas.webp --out-json work/atlas/units_atlas.json \
+    --extrude 2 --padding 2 --engine pixi
+  ```
+  - Applies **2 px edge pixel extrusion** + transparent guttering to eliminate GPU bilinear sub-pixel texture bleed, sizes to **Power-of-Two (PoT)**, deduplicates identical hold frames via content hash (saving VRAM), and supports optional `--palette-colors N` quantization for pixel-art games.
+  - **2.5D Pre-Rendered Hybrid Fallback**: When a complex multi-angle mech/vehicle/creature exhibits persistent AI video structural drift, consider generating a 3D mesh (Image-to-3D) + auto-rigging + headless orthographic Blender/Unity batch render into clean 2D strips with zero pivot jitter.
+  - **Steam 2026 AI Disclosure**: Log model & prompt provenance for all shipped player-facing AI sprite sheets so Steamworks pre-generated AI disclosure stays accurate.
 
 ---
 
