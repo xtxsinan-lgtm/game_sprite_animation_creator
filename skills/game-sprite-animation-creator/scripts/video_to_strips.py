@@ -105,8 +105,16 @@ def active_bounds_rgb(frames_rgb: list[np.ndarray], step_thr: float = 0.35, end_
     return (s_idx, e_idx) if (e_idx - s_idx) >= 12 else (0, n - 1)
 
 
-def sample_transition(i_start: int, i_end: int, target_n: int, motion: list[float]) -> list[int]:
-    """Sample target_n strictly increasing indices in [i_start, i_end), blending 60% time + 40% motion."""
+def sample_transition(
+    i_start: int, i_end: int, target_n: int, motion: list[float], mode: str = "mid"
+) -> list[int]:
+    """Sample target_n strictly increasing indices in [i_start, i_end), blending 60% time + 40% motion.
+
+    mode:
+      - 'mid'  : interior midpoints ((k + 0.5) / n)
+      - 'start': anchored at i_start (k / n) for idle -> loop entry (r2m / r2w)
+      - 'both' : anchored at both i_start and i_end-1 (k / (n - 1)) for loop -> settled idle exit (m2i / w2i)
+    """
     if i_end <= i_start:
         return [max(0, i_start)]
     avail = i_end - i_start
@@ -117,10 +125,26 @@ def sample_transition(i_start: int, i_end: int, target_n: int, motion: list[floa
     total = float(cum[-1])
     picks: list[int] = []
     for k in range(target_n):
-        target_c = ((k + 0.5) / target_n) * total
+        if mode == "start":
+            frac = k / float(target_n)
+        elif mode == "both":
+            frac = (k / float(target_n - 1)) if target_n > 1 else 0.0
+        else:
+            frac = (k + 0.5) / float(target_n)
+        target_c = frac * total
         idx = int(np.searchsorted(cum, target_c, side="left")) - 1
         idx = max(0, min(avail - 1, idx))
         picks.append(i_start + idx)
+    if mode == "both":
+        picks[0] = i_start
+        picks[-1] = i_end - 1
+        for k in range(1, len(picks)):
+            if picks[k] <= picks[k - 1]:
+                picks[k] = picks[k - 1] + 1
+        for k in range(len(picks) - 2, -1, -1):
+            if picks[k] >= picks[k + 1]:
+                picks[k] = picks[k + 1] - 1
+        return [max(i_start, min(i_end - 1, p)) for p in picks]
     out: list[int] = []
     for p in picks:
         if out and p <= out[-1]:
@@ -196,7 +220,12 @@ def key_video_cached(
 
 
 def register_f0_to_idle(f0: np.ndarray, idle_rgba: np.ndarray, refine_px: int = 3) -> tuple[float, int, int]:
-    """Find scale `s` and integer offset `(ox, oy)` aligning video frame 0 onto idle_rgba pixel-for-pixel."""
+    """Find scale `s` and integer offset `(ox, oy)` aligning video frame 0 onto idle_rgba pixel-for-pixel.
+
+    Evaluates multiple scale hypotheses (width, height, mean, hard/soft area ratios + coarse/fine bracket)
+    and both bbox-bottom and alpha-centroid initial anchors against exact union alpha L1 error, so thin
+    eroded spear/banner tips cannot corrupt scale or offset.
+    """
     pys, pxs = np.where(idle_rgba[..., 3] > 127)
     vys, vxs = np.where(f0[..., 3] > 127)
     if pxs.size == 0 or vxs.size == 0:
@@ -204,33 +233,96 @@ def register_f0_to_idle(f0: np.ndarray, idle_rgba: np.ndarray, refine_px: int = 
     ph, pw = int(pys.max() - pys.min() + 1), int(pxs.max() - pxs.min() + 1)
     vh, vw = int(vys.max() - vys.min() + 1), int(vxs.max() - vxs.min() + 1)
     s_h, s_w = ph / max(1.0, vh), pw / max(1.0, vw)
-    s = 0.5 * (s_h + s_w) if abs(s_h - s_w) / max(s_h, s_w) < 0.04 else s_h
-
-    rw, rh = max(1, int(round(f0.shape[1] * s))), max(1, int(round(f0.shape[0] * s)))
-    rf0 = resize_premult(f0, rw, rh)
-    ry, rx = np.where(rf0[..., 3] > 127)
-    if rx.size == 0:
-        return (s, 0, 0)
-    ox0 = int(round((pxs.min() + pxs.max()) * 0.5 - (rx.min() + rx.max()) * 0.5))
-    oy0 = int(round(pys.max() - ry.max()))
+    s_a = float(np.sqrt(pxs.size / max(1.0, vxs.size)))
+    s_as = float(np.sqrt(idle_rgba[..., 3].astype(np.float64).sum() / max(1.0, f0[..., 3].astype(np.float64).sum())))
 
     H, W = idle_rgba.shape[:2]
     pa_f = idle_rgba[..., 3].astype(np.float32)
-    ra_f = rf0[..., 3].astype(np.float32)
-    best = (1e18, ox0, oy0)
-    for dy in range(-refine_px, refine_px + 1):
-        for dx in range(-refine_px, refine_px + 1):
-            ox, oy = ox0 + dx, oy0 + dy
-            cv = np.zeros((H, W), dtype=np.float32)
-            sx0, sy0 = max(0, -ox), max(0, -oy)
-            dx0, dy0 = max(0, ox), max(0, oy)
-            cw, ch = min(rw - sx0, W - dx0), min(rh - sy0, H - dy0)
-            if cw > 0 and ch > 0:
-                cv[dy0:dy0 + ch, dx0:dx0 + cw] = ra_f[sy0:sy0 + ch, sx0:sx0 + cw]
-            err = float(np.abs(cv - pa_f).sum())
-            if err < best[0]:
-                best = (err, ox, oy)
-    return (s, best[1], best[2])
+    pa_sum = float(pa_f.sum())
+    px_mid, py_bot = (pxs.min() + pxs.max()) * 0.5, float(pys.max())
+    px_mean, py_mean = float(pxs.mean()), float(pys.mean())
+
+    def eval_scale(s: float, rpx: int, ds: int = 1) -> tuple[float, int, int]:
+        rw, rh = max(1, int(round(f0.shape[1] * s))), max(1, int(round(f0.shape[0] * s)))
+        rf0 = resize_premult(f0, rw, rh)
+        ra_f = rf0[..., 3].astype(np.float32)
+        ry, rx = np.where(ra_f > 127)
+        if rx.size == 0:
+            return (1e18, 0, 0)
+        anchors = {
+            (int(round(px_mid - (rx.min() + rx.max()) * 0.5)), int(round(py_bot - ry.max()))),
+            (int(round(px_mean - float(rx.mean()))), int(round(py_mean - float(ry.mean())))),
+        }
+        if ds > 1:
+            pa_d = pa_f[::ds, ::ds]
+            ra_d = ra_f[::ds, ::ds]
+            pa_ds = float(pa_d.sum())
+            ra_ds = float(ra_d.sum())
+            Hd, Wd = pa_d.shape
+            rhd, rwd = ra_d.shape
+            best = (1e18, 0, 0)
+            tested: set[tuple[int, int]] = set()
+            for ox0, oy0 in anchors:
+                oxd0, oyd0 = int(round(ox0 / ds)), int(round(oy0 / ds))
+                for dy in range(-rpx, rpx + 1):
+                    for dx in range(-rpx, rpx + 1):
+                        oxd, oyd = oxd0 + dx, oyd0 + dy
+                        if (oxd, oyd) in tested:
+                            continue
+                        tested.add((oxd, oyd))
+                        sx0, sy0 = max(0, -oxd), max(0, -oyd)
+                        dx0, dy0 = max(0, oxd), max(0, oyd)
+                        cw, ch = min(rwd - sx0, Wd - dx0), min(rhd - sy0, Hd - dy0)
+                        if cw <= 0 or ch <= 0:
+                            continue
+                        sub_p = pa_d[dy0:dy0 + ch, dx0:dx0 + cw]
+                        sub_r = ra_d[sy0:sy0 + ch, sx0:sx0 + cw]
+                        err = float(np.abs(sub_r - sub_p).sum() + (pa_ds - sub_p.sum()) + (ra_ds - sub_r.sum()))
+                        if err < best[0]:
+                            best = (err, oxd * ds, oyd * ds)
+            return best
+        ra_sum = float(ra_f.sum())
+        best = (1e18, 0, 0)
+        tested = set()
+        for ox0, oy0 in anchors:
+            for dy in range(-rpx, rpx + 1):
+                for dx in range(-rpx, rpx + 1):
+                    ox, oy = ox0 + dx, oy0 + dy
+                    if (ox, oy) in tested:
+                        continue
+                    tested.add((ox, oy))
+                    sx0, sy0 = max(0, -ox), max(0, -oy)
+                    dx0, dy0 = max(0, ox), max(0, oy)
+                    cw, ch = min(rw - sx0, W - dx0), min(rh - sy0, H - dy0)
+                    if cw <= 0 or ch <= 0:
+                        continue
+                    sub_p = pa_f[dy0:dy0 + ch, dx0:dx0 + cw]
+                    sub_r = ra_f[sy0:sy0 + ch, sx0:sx0 + cw]
+                    err = float(np.abs(sub_r - sub_p).sum() + (pa_sum - sub_p.sum()) + (ra_sum - sub_r.sum()))
+                    if err < best[0]:
+                        best = (err, ox, oy)
+        return best
+
+    seeds = [s_w, s_h, 0.5 * (s_w + s_h), s_a, s_as]
+    lo, hi = min(seeds) * 0.97, max(seeds) * 1.03
+    coarse_cands = sorted({round(x, 5) for x in seeds + list(np.linspace(lo, hi, 11))})
+    ds_coarse = 2 if max(H, W) >= 240 else 1
+    best_coarse = (1e18, s_h)
+    for sc in coarse_cands:
+        e, _, _ = eval_scale(sc, rpx=max(2, refine_px), ds=ds_coarse)
+        if e < best_coarse[0]:
+            best_coarse = (e, sc)
+
+    sb = best_coarse[1]
+    fine_cands = sorted({round(x, 5) for x in [sb, s_w, s_h] if abs(x - sb) / max(1e-6, sb) < 0.03} | {
+        round(float(x), 5) for x in np.linspace(sb * 0.985, sb * 1.015, 11)
+    })
+    best = (1e18, sb, 0, 0)
+    for sf in fine_cands:
+        e, ox, oy = eval_scale(sf, rpx=max(3, refine_px), ds=1)
+        if e < best[0]:
+            best = (e, sf, ox, oy)
+    return (float(best[1]), int(best[2]), int(best[3]))
 
 
 def pick_move_indices(A: np.ndarray, spec: dict[str, Any]) -> dict[str, Any]:
@@ -304,9 +396,9 @@ def pick_move_indices(A: np.ndarray, spec: dict[str, Any]) -> dict[str, Any]:
     n_r2m = int(spec.get("r2m_frames", 7 if fps >= 12 else (6 if fps >= 10 else 5)))
     n_m2i = int(spec.get("m2i_frames", 6 if fps >= 12 else 5))
     return {
-        "ready_to_move": {"fps": fps, "loop": False, "src": sample_transition(t0, li, n_r2m, mot)},
+        "ready_to_move": {"fps": fps, "loop": False, "src": sample_transition(t0, li, n_r2m, mot, mode="start")},
         "move": {"fps": fps, "loop": True, "src": lidx},
-        "move_to_idle": {"fps": fps, "loop": False, "src": sample_transition(ks, min(n, t1 + 1), n_m2i, mot)},
+        "move_to_idle": {"fps": fps, "loop": False, "src": sample_transition(ks, min(n, t1 + 1), n_m2i, mot, mode="both")},
         "_debug": {
             "h_spread": round(m["height_spread"], 3),
             "ks": ks,
@@ -344,30 +436,56 @@ def pick_work_indices(A: np.ndarray, spec: dict[str, Any]) -> dict[str, Any]:
     small = A[:, ::ds, ::ds]
     mot = [alpha_diff(small[i], small[i + 1]) for i in range(n - 1)]
     t0, t1 = active_bounds_alpha(small, thr=0.014)
-    span = max(12, t1 - t0)
-    w0 = min(max(t0 + 1, n - 18), t0 + max(4, int(span * 0.20)))
-    w1 = max(w0 + 8, t1 - max(4, int(span * 0.20)))
-    w1 = min(w1, n - 2)
+    # Restrict search to the genuinely active non-idle span (prevents locking onto a long resting tail).
+    dev0 = [alpha_diff(small[0], small[k]) for k in range(n)]
+    peak = max(dev0) if dev0 else 0.0
+    act = [k for k, d in enumerate(dev0) if d >= max(0.015, 0.25 * peak)]
+    if len(act) >= 14:
+        a0, a1 = act[0], act[-1]
+        t0 = max(t0, max(0, a0 - 6))
+        t1 = min(t1, min(n - 1, a1 + 10))
+        w0, w1 = a0, min(a1, n - 2)
+    else:
+        span = max(12, t1 - t0)
+        w0 = min(max(t0 + 1, n - 18), t0 + max(4, int(span * 0.20)))
+        w1 = max(w0 + 8, t1 - max(4, int(span * 0.20)))
+        w1 = min(w1, n - 2)
     pmin = min(18, max(4, (w1 - w0) // 2))
-    pmax = min(52, max(pmin + 1, w1 - w0 - 1))
+    pmax = min(60, max(pmin + 1, w1 - w0))
+    min_mid = max(0.02, 0.15 * peak)
+    # Opt-in (spec "work_min_cover", 0..1): for one-shot "performance" work videos, force the loop to span
+    # at least that fraction of the active action instead of latching onto a short quiet sub-cycle.
+    cover = float(spec.get("work_min_cover", 0) or 0)
+    if cover > 0 and len(act) >= 14:
+        w0, w1 = t0, min(t1, n - 2)
+        pmin = max(pmin, min(int(cover * (act[-1] - act[0])), w1 - w0 - 2))
+        pmax = max(pmax, w1 - w0)
 
     best = None
+    best_fallback = None
     for i in range(w0, max(w0 + 1, w1 - pmin)):
         for j in range(i + pmin, min(i + pmax, w1) + 1):
             sc = premult_diff(small[i], small[j]) + 0.6 * premult_diff(small[min(i + 1, n - 1)], small[min(j + 1, n - 1)])
+            if best_fallback is None or sc < best_fallback[0]:
+                best_fallback = (sc, i, j)
+            step = max(1, (j - i) // 6)
+            mid_max = max(alpha_diff(small[i], small[k]) for k in range(i + 1, j, step))
+            if mid_max < min_mid:
+                continue
             if best is None or sc < best[0]:
                 best = (sc, i, j)
-    loop_sc, li, lj = best if best is not None else (0.0, w0, w1)
-    n_work = int(spec.get("work_frames", 8 if (lj - li) <= 34 else 10))
+    chosen = best if best is not None else best_fallback
+    loop_sc, li, lj = chosen if chosen is not None else (0.0, w0, w1)
+    n_work = int(spec.get("work_frames", (12 if cover > 0 else (8 if (lj - li) <= 34 else 10))))
     w_idx = [int(round(li + k * max(1, lj - li) / n_work)) for k in range(n_work)]
     exit_lo = max(lj, w1 - (lj - li) - 6)
     exit_hi = min(t1 - 4, w1 + 10)
     ks = lj if exit_hi <= exit_lo else min(range(exit_lo, exit_hi + 1), key=lambda k: premult_diff(small[w_idx[0]], small[k]))
     fps = int(spec.get("work_fps", 6))
     return {
-        "ready_to_work": {"fps": fps, "loop": False, "src": sample_transition(t0, li, 5, mot)},
+        "ready_to_work": {"fps": fps, "loop": False, "src": sample_transition(t0, li, 5, mot, mode="start")},
         "work": {"fps": fps, "loop": True, "src": w_idx},
-        "work_to_idle": {"fps": fps, "loop": False, "src": sample_transition(ks, min(n, t1 + 1), 5, mot)},
+        "work_to_idle": {"fps": fps, "loop": False, "src": sample_transition(ks, min(n, t1 + 1), 5, mot, mode="both")},
         "_debug": {"ks": ks, "loop": [li, lj], "loop_sc": round(loop_sc, 3), "t0": t0, "t1": t1},
     }
 
