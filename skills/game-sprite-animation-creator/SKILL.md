@@ -12,13 +12,18 @@ description: >-
 
 # Game Sprite Animation Creator (End-to-End SOP)
 
-This self-contained skill packages a battle-tested **5-generation sprite & animation pipeline** (verified across 57/57 map-token video animations, 4/4 dual-keyframe morph transitions, 24 HiDPI combat units, caravans, siege engines, and SSOT unit cards) so new games reach production quality on the **first pass**.
+> **Pipeline Repo**: `game_sprite_animation_creator`
+> - **Sync-before-use**: Sync from upstream `game_sprite_animation_creator` (or install via `install.py --symlink`) before running sprite production in any downstream game repo.
+> - **Upstream-only iteration**: All generic pipeline upgrades, keying/slicing fixes, runtime FSM helpers, and QA improvements MUST land in `game_sprite_animation_creator` first — never fork ad-hoc copies in downstream game repos.
+
+This self-contained skill packages a battle-tested **5-generation sprite & animation pipeline** (verified across 26-family 6-direction overworld map tokens, 4/4 dual-keyframe morph transitions, 26-unit 35° oblique 2× HiDPI combat rosters with 100+ pose-anchor transitions, caravans, siege engines, and SSOT unit cards) so new games reach production quality on the **first pass**.
 
 > **Deep-dive manuals (read on demand):**
 > - Full historical iteration & root-cause pitfalls (Gen 0 → Gen 5): [`references/evolution_and_pitfalls.md`](./references/evolution_and_pitfalls.md)
+> - 6-direction hex facing, 35° oblique combat FSM, transition slicing & readability calibration: [`references/combat_fsm_and_facing.md`](./references/combat_fsm_and_facing.md)
 > - Prompt engineering formulas & physics recipes: [`references/prompt_engineering.md`](./references/prompt_engineering.md)
 > - Canonical JSON metadata schemas: [`references/metadata_schemas.md`](./references/metadata_schemas.md)
-> - Google AI Studio macOS Chrome JXA guide: [`references/ai_studio_chrome_jxa.md`](./references/ai_studio_chrome_jxa.md)
+> - Google AI Studio macOS Chrome JXA guide & Google Flow fallback: [`references/ai_studio_chrome_jxa.md`](./references/ai_studio_chrome_jxa.md)
 
 ---
 
@@ -31,9 +36,11 @@ Choose the right method **per asset class** before generating anything:
 | Asset Class | Best Method (Shipped Quality) | Output Format | Script |
 | :--- | :--- | :--- | :--- |
 | **Static `idle` (`S0`) master** | AI image gen on `#FF00FF` (or `#00FF00`) + benchmark ref images | `1×1` RGBA WebP (grounded neutral pose!) | [`static_sheet_cutter.py`](./scripts/static_sheet_cutter.py) |
-| **Map tokens (living units)** | **AI Video I2V** (3 clips: `move`, `ready`, `work`, same plate first+last) | **V3 8-clip state machine** (`idle`=`S0` + 7 clips, unified canvas) | [`video_to_strips.py`](./scripts/video_to_strips.py) `state-machine` |
-| **Combat units (HiDPI 2×)** | **AI Video I2V** (4s treadmill loops, same plate first+last) | `1×N` WebP @ `2×` res (`scale: 0.5`), `endpoint=False` for gallops | [`video_to_strips.py`](./scripts/video_to_strips.py) `combat` |
+| **Map tokens (living units, 4/6-dir)** | **AI Video I2V** (3 clips: `move`, `ready`, `work`; optional `_south`/`_north` cardinal packs) | **V3 8-clip state machine** + 6-dir `resolveHexFacing6` (`flipX=1` on S/N, 4-dir fallback) | [`video_to_strips.py`](./scripts/video_to_strips.py) `state-machine` |
+| **Combat units (35° oblique HiDPI 2×)** | **AI Video I2V** (4s treadmill loops, decoupled `move`/`charge`/`shoot`/`move_shoot`) | `1×N` WebP @ `2×` res (`scale: 0.5`), `endpoint=False` for gallops + `release` meta | [`video_to_strips.py`](./scripts/video_to_strips.py) `combat` |
+| **Combat transitions (`tr_*`) & falls (`hit_*`)** | **AI Video I2V** dual-plate A→B + active-window L1 slicer + thin-weapon protection | One-shot WebP (auto `cols=6` wrap if `>16383px`) + dual-endpoint affine RGB | [`video_to_strips.py`](./scripts/video_to_strips.py) `transition` |
 | **State morphs** (`wagon↔camp`, `deploy↔stow`) | **AI Video I2V** dual-keyframe (`[A,B]` forward & `[B,A]` reverse — **never reverse-play!**) | One-shot `1×16` WebP + `{cx, cy, ref_w_frac}` | [`video_to_strips.py`](./scripts/video_to_strips.py) `morph` |
+| **Overworld contrast / readability** | Hue-preserving power-law `L' = white · L^gamma` + gray-axis sat lift (exact alpha) | Calibrated WebP (`q=92`, `exact=True`) + SHA-256 idempotency ledger | [`contrast_calibrate.py`](./scripts/contrast_calibrate.py) |
 | **Rigid wheeled vehicles** (no legs/animals) | **Polar symmetric N-spoke wheel-spin** (beats AI video: 0 wobble, lossless!) | Static `S0` + `1×8` wheel-spin WebP | [`rig_2d_fallback.py`](./scripts/rig_2d_fallback.py) `wheel-spin` |
 | **Simple FX / small ambient loops / fallback** | AI `2×2` or `1×N` sheet + optional cell tone-match & `depink` | `1×N` WebP (`centroid`/`pole`/`tip` anchor) | [`static_sheet_cutter.py`](./scripts/static_sheet_cutter.py) |
 | **UI Unit Portrait Cards** | **Derived directly from shipped `*_idle.webp` (SSOT!)** | Portrait WebP (e.g. `160×240`) | [`unit_card_maker.py`](./scripts/unit_card_maker.py) |
@@ -133,6 +140,7 @@ python3 scripts/prompt_linter.py \
       --endpoints endpoints.local.json --delay 10 --min-frames 40
     ```
   - Exit code `0` = all done; `42` = all endpoints hit daily quota (resets `00:00 PST`, ~40–45 clips/day — re-run seamlessly to resume via idempotent `[SKIP]`); `2` = Fail-Closed stop on SSO redirect or compliance dialog (ask user to handle manually in Chrome).
+  - **Dual-backend fallback (Google Flow)**: When free AI Studio endpoints exhaust daily quota during large batches (e.g., 100+ combat transition strips), obtain explicit user approval before switching remaining clips to Google Flow (`Omni 1.2 Flash`, `720p x1`) with strict first/last plate binding and a credit-usage guard.
   - See [`references/ai_studio_chrome_jxa.md`](./references/ai_studio_chrome_jxa.md) for troubleshooting.
 
 ---
@@ -152,16 +160,16 @@ python3 scripts/extract_video_qc.py \
 
 ## 6. Stage 5 — Key, Affine-Calibrate, Register, Loop-Search & Pack WebP Strips
 
-All 3 modes share vectorized chroma keying ([`chroma_key.py`](./scripts/chroma_key.py)), continuous linear affine RGB calibration (`gain * c + bias`, [`color_affine.py`](./scripts/color_affine.py)), and premultiplied LANCZOS resizing (`_common.py`).
+All 4 modes share vectorized chroma keying ([`chroma_key.py`](./scripts/chroma_key.py), with optional thin metal rim protection & multi-hop polearm shaft rescue), continuous linear affine RGB calibration (`gain * c + bias`, [`color_affine.py`](./scripts/color_affine.py)), and premultiplied LANCZOS resizing (`_common.py`).
 
-- **Mode A · V3 8-Clip State Machine (Map Tokens):**
+- **Mode A · V3 8-Clip State Machine (Map Tokens, 4-dir or 6-dir):**
   ```sh
   python3 scripts/video_to_strips.py state-machine \
     --specs work/specs.json --videos work/videos/ \
     --idle-dir game/assets/units/ --meta game/assets/units/unit_frames.json \
     --stage work/stage/ --sheets work/sheets/ --cache work/rgba/ --key magenta
   ```
-- **Mode B · 2× HiDPI Combat Strips:**
+- **Mode B · 35° Oblique 2× HiDPI Combat Loops & Actions:**
   ```sh
   python3 scripts/video_to_strips.py combat \
     --config work/combat_cut.json --videos work/videos/ \
@@ -169,13 +177,29 @@ All 3 modes share vectorized chroma keying ([`chroma_key.py`](./scripts/chroma_k
     --out work/stage_combat/ --meta work/stage_combat/combat_frames.json \
     --sheets work/sheets/ --res 2 --key magenta
   ```
-- **Mode C · Dual-Keyframe Morph Transitions:**
+- **Mode C · Active-Window Combat Transitions (`tr_*`) & Fall Clips (`hit_*`):**
+  ```sh
+  python3 scripts/video_to_strips.py transition \
+    --config work/transition_specs.json --videos work/videos/ \
+    --plates-dir work/plates/ --out work/stage_tr/ \
+    --meta work/stage_tr/combat_frames.json --sheets work/sheets/ --res 2 --key magenta
+  ```
+  - Auto-strips static frozen head/tail frames via foreground L1 energy, protects thin polearm/metal rims (`protect_thin_metal`), interpolates dual-endpoint linear affine RGB (`g(u) = (1-u)*g_A + u*g_B`), auto-wraps strips exceeding WebP's `16383 px` limit (`cols: 6`), and reports dead-frame / spill / RGB-drift QA telemetry.
+- **Mode D · Dual-Keyframe Morph Transitions:**
   ```sh
   python3 scripts/video_to_strips.py morph \
     --config work/morph_cut.json --videos work/videos/ \
     --ref-dir game/assets/sprites/ --out work/stage_morph/ \
     --meta work/stage_morph/morph_frames.json --sheets work/sheets/ --key magenta
   ```
+- **Overworld Readability / Contrast Calibration (Hue-Preserving, Idempotent):**
+  ```sh
+  python3 scripts/contrast_calibrate.py --dir game/assets/units/ \
+    --config work/contrast.json --ledger work/contrast_done.json --dry-run
+  python3 scripts/contrast_calibrate.py --dir game/assets/units/ \
+    --config work/contrast.json --ledger work/contrast_done.json --apply
+  ```
+  - Applies `L' = white · L^gamma` luminance compression + gray-axis saturation lift while leaving alpha pixel-exact (`WebP exact=True`) and logging per-file SHA-256 hashes so retries never double-darken.
 - **Rigid Wheeled Vehicles (instead of AI video):**
   ```sh
   python3 scripts/rig_2d_fallback.py wheel-spin \
@@ -231,7 +255,7 @@ All 3 modes share vectorized chroma keying ([`chroma_key.py`](./scripts/chroma_k
      --backup _workbench/legacy_images/batch_pre/
    ```
 2. Rebuild your game's asset data bundle (if any), run project gates/tests, get user approval on the dual-track preview (screenshots + live preview URL), commit only the task's files, push, and clean up the temporary port & worktree.
-3. **Runtime integration:** Drop [`resources/runtime/sprite_state_machine.js`](./resources/runtime/sprite_state_machine.js) into any Canvas 2D project for zero-dependency V3 8-clip state stepping, anti-jitter static `S0` idle lock, smooth exponential `rigidSelectPose`, 1px contour silhouette caching, and pure presentation-layer morph snapshot diffing (`syncMorphTransitions`).
+3. **Runtime integration:** Drop [`resources/runtime/sprite_state_machine.js`](./resources/runtime/sprite_state_machine.js) into any Canvas 2D project for zero-dependency V3 8-clip state stepping, 6-direction hex facing (`resolveHexFacing6` with 60/120° Voronoi hysteresis + `resolveFacing6Sprite` with `flipX=1` on `_south`/`_north` and 4-dir fallback), pure-presentation Combat Pose-Anchor FSM (`stepCombatPoseFsm`, `resolveCombatDeathClip` with zero-delay death preemption and dedicated reverse-clip turnaround), anti-jitter static `S0` idle lock, smooth exponential `rigidSelectPose`, 1px contour silhouette caching, multi-row `cols` frame rendering, and pure presentation-layer morph snapshot diffing (`syncMorphTransitions`).
 
 ---
 

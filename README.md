@@ -18,6 +18,9 @@ Battle-tested through 5 generations of production iteration on a full 2D strateg
 | Reversed morph videos have backwards physics | **Dual-keyframe forward `[A,B]` & reverse `[B,A]` video generation** + tight endpoint-union cropping |
 | Rigid wheeled vehicles wobble in AI video | **Polar symmetric N-spoke wheel-spin builder** (`rig_2d_fallback.py`) for lossless 0-wobble rolling |
 | Regressions sneak into production | **`qa_sprite_loops.py`** automated behavioral gate + built-in synthetic self-tests |
+| Pastels blend into warm map terrain | **`contrast_calibrate.py`** hue-preserving `L'=white·L^gamma` + SHA-256 idempotency ledger |
+| Hard 1-frame combat weapon teleports & blade erasure | **`video_to_strips.py transition`** active-window dual-endpoint affine slicer + thin-metal protection + **Pose-Anchor Combat FSM** |
+| Curved hex-path direction chatter | **`resolveHexFacing6`** 60°/120° Voronoi hysteresis + `flipX=1` `_south`/`_north` with 4-dir fallback |
 | Blindly shipping uninspected animations | **Raw contact-sheet QC** + **standalone HTML frame/drift/state-machine inspector** + headless screenshotter |
 
 ## Quickstart
@@ -50,6 +53,7 @@ Everything required by the agent — `SKILL.md`, all Python scripts, reference d
 ### 3. Run the Automated End-to-End Verification Suite
 
 ```sh
+python3 -m pytest -v
 python3 tests/test_pipeline_e2e.py
 python3 skills/game-sprite-animation-creator/scripts/qa_sprite_loops.py --self-test
 # Optional JS runtime test (Node.js or macOS JavaScriptCore):
@@ -78,13 +82,15 @@ skills/game-sprite-animation-creator/
 ├── SKILL.md                          # Master Agent Skill runbook (entry point)
 ├── references/
 │   ├── evolution_and_pitfalls.md     # 5-generation iteration history & root-cause lessons
+│   ├── combat_fsm_and_facing.md      # 6-dir hex facing, 35° combat FSM, transition slicer & contrast
 │   ├── prompt_engineering.md         # Theme-agnostic prompt formulas & physics recipes
-│   ├── metadata_schemas.md           # Canonical JSON schemas (V3 8-clip, combat, morph)
-│   └── ai_studio_chrome_jxa.md       # macOS Chrome JXA automation & multi-endpoint rotation
+│   ├── metadata_schemas.md           # Canonical JSON schemas (V3 8-clip, 6-dir, combat, morph)
+│   └── ai_studio_chrome_jxa.md       # macOS Chrome JXA automation & Google Flow fallback
 ├── scripts/
 │   ├── _common.py                    # Atomic save/backup, sorted JSON, premult resize, QC grids
-│   ├── chroma_key.py                 # Vectorized magenta/green keying, rescue, despill, depink
-│   ├── color_affine.py               # Continuous linear affine RGB calibration
+│   ├── chroma_key.py                 # Vectorized magenta/green keying, smear strip, thin-stroke rescue
+│   ├── color_affine.py               # Continuous linear & dual-endpoint interpolated affine RGB
+│   ├── contrast_calibrate.py         # Hue-preserving power-law contrast calibration + SHA-256 ledger
 │   ├── static_sheet_cutter.py        # Static idle + 2x2/3x2/1xN sheet cutter + lineup chart
 │   ├── weapon_tune.py                # Along-shaft long-weapon length post-processor
 │   ├── unit_card_maker.py            # SSOT portrait/unit cards from idle.webp
@@ -93,14 +99,16 @@ skills/game-sprite-animation-creator/
 │   ├── prompt_linter.py              # Audits prompt specs against forbidden/required terms
 │   ├── ai_studio_video_runner.py     # Resumable macOS Chrome JXA AI Studio batch runner
 │   ├── extract_video_qc.py           # Raw video contact-sheet generator for pre-slice QC
-│   ├── video_to_strips.py            # Unified packer: state_machine / combat / morph
+│   ├── video_to_strips.py            # Unified packer: state-machine / combat / transition / morph
+│   ├── pack_atlas.py                 # PoT texture atlas packer with extrusion & dedup aliasing
 │   ├── qa_sprite_loops.py            # Automated loop, spill, seam & color QA gate
 │   └── preview_tools.py              # No-cache HTTP server, port picker, silent screenshotter
 ├── resources/
-│   ├── runtime/sprite_state_machine.js  # Zero-dependency ES module runtime renderer & FSM
+│   ├── runtime/sprite_state_machine.js  # Zero-dep ES runtime: V3 FSM, 6-dir facing, combat pose FSM, morphs
 │   └── inspector/index.html             # Standalone interactive HTML sprite inspector
 └── examples/
     ├── style_charter.template.md
+    ├── contrast_calibrate.example.json
     ├── endpoints.example.json
     ├── map_units_specs.example.json
     ├── combat_specs.example.json
@@ -108,7 +116,8 @@ skills/game-sprite-animation-creator/
     └── weapon_tune.example.json
 tests/
 ├── test_pipeline_e2e.py              # Full synthetic Python E2E verification suite
-└── test_runtime_js.mjs               # JS state-machine & morph-transition test suite
+├── test_synced_features.py           # Unit tests for transition slicer, thin-weapon key & contrast calibration
+└── test_runtime_js.mjs               # JS V3 FSM, 6-dir facing, combat pose FSM & morph test suite
 ```
 
 ## Notes on Video Backends

@@ -57,6 +57,7 @@ When a `work` clip raises a hammer/banner 40px higher than `idle`, the unified c
 - `fps` (`int >= 0`): Playback framerate (`0` or `1` for static frames).
 - `loop` (`bool`): `true` for continuous cycles (`ready`, `move`, `work`), `false` for one-shot transitions & death clips.
 - `ref_w`, `ref_h` (`int`, optional): Unpadded base `idle` silhouette box size used for constant on-screen scaling.
+- **6-Direction Overworld Naming**: For flat-top hex grids, store optional rear/cardinal directional packs under sibling keys `<uid>` (front SE/SW, default idle & `work` fallback), `<uid>_back` (rear NE/NW), `<uid>_south` (pure South, `flipX = 1`), and `<uid>_north` (pure North, `flipX = 1`), all sharing consistent `px_per_m` / `world_scale`. Missing `_south`/`_north` keys fall back gracefully to 4-direction (`diag` + `_back`).
 
 ---
 
@@ -85,7 +86,10 @@ Combat units are typically authored at `2×` HiDPI (`scale: 0.5`) so deep battle
 }
 ```
 
-> **Tip — Dual Death Animations (`hit_shoot` / `hit_melee`):** For hybrid ranged+melee units, store separate fall strips so a soldier killed while holding a bow/rifle falls with the bow/rifle (not magically teleporting a sword into their hands!). Select at runtime by the unit's last combat action.
+> **Tip — Dual Death Animations (`hit_shoot` / `hit_melee`) & Multi-Row `cols`:**
+> - For hybrid ranged+melee units, store separate fall strips (`hit_shoot`, `hit_melee`, `hit`, `hitDmg`) and select at runtime by real-time pose (`resolveCombatDeathClip`, including mid-transition `u < 0.5`).
+> - When a high-frame-count HiDPI strip (e.g., `24f@20fps` fall) would exceed WebP's `16383 px` width limit, `video_to_strips.py` wraps cells into a multi-row grid and writes `"cols": 6` (read frame `i` at `(i % cols) * w, floor(i / cols) * h`).
+> - Ranged attack clips (`shoot`, `skirmish`, `move_shoot`, `charge_shoot`) can carry `"release": { "frame": 3, "x": 42.5, "y": 118.0, "deg": 18.0 }` giving the first empty-weapon strip frame, anchor-relative launch offset (toward facing, upward positive), and measured elevation angle.
 
 ---
 

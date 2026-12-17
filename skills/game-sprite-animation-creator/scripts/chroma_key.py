@@ -58,11 +58,14 @@ def despeckle_with_rescue(
     rescue_radius: int = 22,
     rescue_min_area: int = 12,
     pad_radius: int = 0,
+    max_hops: int = 1,
 ) -> np.ndarray:
-    """O(H*W) vectorized connected-component filter with single-dilate small-part rescue.
+    """O(H*W) vectorized connected-component filter with multi-hop small-part rescue.
 
     Drops isolated chroma-video speckles while preserving valid detached features near the
     subject (e.g., thin spear tips, flying arrows, lifted hooves, embers, small companion units).
+    Setting `max_hops > 1` (e.g. 3) rescues weapon heads separated from the main body by a thin
+    keyed-out shaft binding without resurrecting far-away stray debris.
     Never uses per-component Python image scans.
     """
     mask_u8 = (alpha > alpha_thr).astype(np.uint8)
@@ -81,18 +84,223 @@ def despeckle_with_rescue(
     if rescue_radius > 0 and rescue_min_area > 0:
         ks = max(3, int(rescue_radius) * 2 + 1)
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ks, ks))
-        big_u8 = keep[labels].astype(np.uint8)
-        near = cv2.dilate(big_u8, kernel, iterations=1) > 0
-        touch_ids = np.unique(labels[near & (labels > 0)])
-        for cid in touch_ids:
-            if not keep[cid] and stats[cid, cv2.CC_STAT_AREA] >= rescue_min_area:
-                keep[cid] = True
+        hops = max(1, int(max_hops))
+        for _ in range(hops):
+            big_u8 = keep[labels].astype(np.uint8)
+            near = cv2.dilate(big_u8, kernel, iterations=1) > 0
+            touch_ids = np.unique(labels[near & (labels > 0)])
+            changed = False
+            for cid in touch_ids:
+                if not keep[cid] and stats[cid, cv2.CC_STAT_AREA] >= rescue_min_area:
+                    keep[cid] = True
+                    changed = True
+            if not changed:
+                break
     keep_mask = keep[labels]
     if pad_radius > 0:
         kp = max(3, int(pad_radius) * 2 + 1)
         k_pad = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kp, kp))
         keep_mask = cv2.dilate(keep_mask.astype(np.uint8), k_pad, iterations=1) > 0
     return np.where(keep_mask, alpha, 0.0)
+
+
+def strip_chroma_smears(
+    rgba: np.ndarray,
+    *,
+    key: str = "magenta",
+    protect_thin_metal: bool = True,
+) -> np.ndarray:
+    """Strip broad semi-transparent chroma-tinted motion smears while protecting thin metal rims.
+
+    Broad (>= 5px eroded core) white-pink/pale-green AI slash smears are removed along with their
+    2px fringe. When `protect_thin_metal=True`, thin 1-2px lavender/green chroma-bleed rims hugging
+    opaque neutral metal blades/polearm heads have their chroma cast neutralized to grey instead of
+    deleting the blade alpha.
+    """
+    if key not in ("magenta", "green"):
+        raise ValueError(f"Unsupported chroma key {key!r}; choose 'magenta' or 'green'")
+    out = rgba.copy()
+    r = out[..., 0].astype(np.float32)
+    g = out[..., 1].astype(np.float32)
+    b = out[..., 2].astype(np.float32)
+    al = out[..., 3]
+    if key == "magenta":
+        excess = np.minimum(r, b) - g
+        smear = (al > 0) & (r > 150.0) & (b > 135.0) & (excess > 22.0)
+    else:
+        excess = g - np.maximum(r, b)
+        smear = (al > 0) & (g > 150.0) & (excess > 22.0)
+    if not np.any(smear):
+        return out
+
+    if protect_thin_metal:
+        sm_u8 = smear.astype(np.uint8)
+        broad_core = cv2.erode(sm_u8, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))) > 0
+        broad = np.zeros_like(smear)
+        if np.any(broad_core):
+            _, lab = cv2.connectedComponents(sm_u8, connectivity=8)
+            ids = np.unique(lab[broad_core])
+            broad = np.isin(lab, ids[ids > 0])
+        thin_rim = smear & ~broad
+        support = (al >= 200) & ~smear
+        thin_rim &= cv2.dilate(support.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))) > 0
+        broad = smear & ~thin_rim
+        if np.any(thin_rim):
+            near_rim = cv2.dilate(thin_rim.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))) > 0
+            if key == "magenta":
+                thin_rim = thin_rim | (near_rim & (al > 0) & (al < 235) & (r > 125.0) & (b > 125.0) & (excess > 5.0))
+                cap = np.clip(g + 4.0, 0.0, 255.0)
+                out[..., 0] = np.where(thin_rim, np.minimum(r, cap), r).round().astype(np.uint8)
+                out[..., 2] = np.where(thin_rim, np.minimum(b, cap), b).round().astype(np.uint8)
+                r = out[..., 0].astype(np.float32)
+                b = out[..., 2].astype(np.float32)
+                excess = np.minimum(r, b) - g
+            else:
+                thin_rim = thin_rim | (near_rim & (al > 0) & (al < 235) & (g > 125.0) & (excess > 5.0))
+                cap = np.clip(np.maximum(r, b) + 4.0, 0.0, 255.0)
+                out[..., 1] = np.where(thin_rim, np.minimum(g, cap), g).round().astype(np.uint8)
+                g = out[..., 1].astype(np.float32)
+                excess = g - np.maximum(r, b)
+        smear = broad
+
+    if np.any(smear):
+        if key == "magenta":
+            rim_cand = (al > 0) & (al < 235) & (r > 125.0) & (b > 125.0) & (excess > 5.0)
+        else:
+            rim_cand = (al > 0) & (al < 235) & (g > 125.0) & (excess > 5.0)
+        dil = cv2.dilate(smear.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))) > 0
+        kill = smear | (dil & rim_cand)
+        out[kill, 3] = 0
+        out[kill, :3] = 0
+    return out
+
+
+def rescue_thin_dark_strokes(
+    rgb: np.ndarray,
+    rgba: np.ndarray,
+    *,
+    key: str = "magenta",
+    max_w: int = 7,
+    pale_w: int = 13,
+    hop_px: int = 5,
+    tint: tuple[float, float, float] = (78.0, 58.0, 42.0),
+    tint_w: float = 0.40,
+    floating_min_area: int = 300,
+    floating_min_alpha: float = 0.65,
+    roi: np.ndarray | None = None,
+) -> np.ndarray:
+    """Recover 2-4px thin shafts, bowstrings, cords, or pale metal tips eaten by H.264 chroma keying.
+
+    Restricted strictly to:
+      1. Thin structures that do not survive morphological opening at `max_w` (dark strokes) or
+         `pale_w` (pale metal extensions growing from already-kept steel or rescued dark outlines),
+         so solid body outlines are never thickened;
+      2. Fragments tethered within <= 2 hops of `hop_px` to the kept silhouette (preventing detached
+         released projectiles from being resurrected), dropping faint floating dashes;
+      3. Filling enclosed <= 6px pinholes inside rescued strokes from kept neighbors.
+    """
+    if key != "magenta":
+        return rgba
+    pre_keep = rgba[..., 3] > 36
+    if not np.any(pre_keep):
+        return rgba
+    a_f = rgb.astype(np.float32)
+    h, w, _ = a_f.shape
+    b_px = max(1, min(8, h // 4, w // 4))
+    border = np.concatenate([
+        a_f[:b_px].reshape(-1, 3), a_f[-b_px:].reshape(-1, 3),
+        a_f[:, :b_px].reshape(-1, 3), a_f[:, -b_px:].reshape(-1, 3),
+    ], axis=0)
+    bg = np.median(border, axis=0)
+    bg_ex = float(min(bg[0], bg[2]) - bg[1])
+    if bg_ex < 60.0:
+        return rgba
+    r, g, b = a_f[..., 0], a_f[..., 1], a_f[..., 2]
+    ex = np.minimum(r, b) - g
+    dist_rb = (bg[0] - r) + (bg[2] - b)
+    dark = (rgba[..., 3] < 200) & (ex < min(150.0, bg_ex * 0.68)) & (dist_rb > 75.0) & (r < 215.0) & (b < 195.0) & (g < 125.0)
+    pale = (rgba[..., 3] < 200) & ~dark & (g >= 85.0) & (ex < bg_ex * 0.62)
+    if roi is not None:
+        dark &= roi
+        pale &= roi
+    if not np.any(dark | pale):
+        return rgba
+
+    u_d = (pre_keep | dark).astype(np.uint8)
+    thin_d = dark & (cv2.morphologyEx(u_d, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (max_w, max_w))) == 0)
+    if np.any(pale):
+        kr, kg, kb = rgba[..., 0].astype(np.float32), rgba[..., 1].astype(np.float32), rgba[..., 2].astype(np.float32)
+        steel = (
+            (rgba[..., 3] >= 200) & (kg >= 100.0)
+            & (np.minimum(kr, kb) >= kg - 10.0) & (np.maximum(kr, kb) - kg < 90.0) & (np.abs(kr - kb) < 30.0)
+        )
+        seed = steel | thin_d
+        for _ in range(3):
+            seed = seed | (pale & (cv2.dilate(seed.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0))
+        pale &= seed
+    u_p = (pre_keep | dark | pale).astype(np.uint8)
+    thin_p = pale & (cv2.morphologyEx(u_p, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (pale_w, pale_w))) == 0)
+    cand = thin_d | thin_p
+    if not np.any(cand):
+        return rgba
+
+    al_c = np.clip((min(155.0, bg_ex * 0.70) - ex) / 85.0, 0.0, 1.0)
+    al_c = np.where(cand, np.clip(al_c * 1.15, 0.0, 0.96), 0.0)
+    am = np.maximum(al_c, 0.30)[..., None]
+    unm = np.clip((a_f - (1.0 - am) * bg[None, None, :]) / am, 0.0, 255.0)
+    spill = np.clip(np.minimum(unm[..., 0], unm[..., 2]) - unm[..., 1] - 2.0, 0.0, None)
+    unm[..., 0] = np.clip(unm[..., 0] - spill * 0.85, 0.0, 255.0)
+    unm[..., 2] = np.clip(unm[..., 2] - spill * 1.00, 0.0, 255.0)
+    tw = np.where(thin_p, 0.0, tint_w)[..., None]
+    stroke_rgb = np.clip(unm * (1.0 - tw) + np.array(tint, dtype=np.float32) * tw, 0.0, 255.0)
+    cur_a = rgba[..., 3].astype(np.float32) / 255.0
+    use = cand & (al_c > cur_a) & (al_c > 0.14)
+    if not np.any(use):
+        return rgba
+
+    out = rgba.copy()
+    out[..., :3] = np.where(use[..., None], stroke_rgb.round().astype(np.uint8), out[..., :3])
+    out[..., 3] = np.where(use, np.clip(al_c * 255.0, 0, 255).round().astype(np.uint8), out[..., 3])
+    new_mask = out[..., 3] > 36
+    num, lab = cv2.connectedComponents(new_mask.astype(np.uint8), connectivity=8)
+    keep = np.zeros(num, dtype=bool)
+    keep[np.unique(lab[pre_keep & new_mask])] = True
+    keep[0] = False
+    ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (hop_px * 2 + 1, hop_px * 2 + 1))
+    for _ in range(2):
+        near = cv2.dilate(keep[lab].astype(np.uint8), ker, iterations=1) > 0
+        ids = np.unique(lab[near & (lab > 0)])
+        ids = ids[~keep[ids]]
+        if ids.size == 0:
+            break
+        keep[ids] = True
+    drop = use & ~keep[lab]
+
+    un, ulab, ust, _ = cv2.connectedComponentsWithStats((use & ~drop).astype(np.uint8), connectivity=8)
+    if un > 1:
+        touch = np.zeros(un, dtype=bool)
+        touch[np.unique(ulab[cv2.dilate(pre_keep.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0])] = True
+        mean_a = np.bincount(ulab.ravel(), weights=al_c.ravel(), minlength=un) / np.maximum(ust[:, cv2.CC_STAT_AREA], 1)
+        weak = ~touch & (ust[:, cv2.CC_STAT_AREA] < floating_min_area) & (mean_a < floating_min_alpha)
+        weak[0] = False
+        drop |= weak[ulab]
+    out[drop] = rgba[drop]
+
+    kept_use = use & ~drop
+    if np.any(kept_use):
+        solid = out[..., 3] > 40
+        hn, hlab, hst, _ = cv2.connectedComponentsWithStats((~solid).astype(np.uint8), connectivity=4)
+        small = np.zeros(hn, dtype=bool)
+        small[1:] = hst[1:, cv2.CC_STAT_AREA] <= 6
+        near_use = cv2.dilate(kept_use.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
+        hole = small[hlab] & ~solid & near_use
+        if np.any(hole):
+            wgt = solid.astype(np.float32)
+            den = np.maximum(cv2.blur(wgt, (3, 3)), 1e-4)
+            fill = np.stack([cv2.blur(out[..., c].astype(np.float32) * wgt, (3, 3)) / den for c in range(3)], axis=-1)
+            out[..., :3] = np.where(hole[..., None], np.clip(fill, 0, 255).round().astype(np.uint8), out[..., :3])
+            out[..., 3] = np.where(hole, 224, out[..., 3])
+    return out
 
 
 def key_linear_unmix(
@@ -231,15 +439,22 @@ def key_chroma(
     min_area_frac: float = 0.0,
     rescue_radius: int = 22,
     rescue_min_area: int = 12,
+    rescue_hops: int = 1,
     ink_edge_rgb: tuple[float, float, float] | None = None,
     ink_edge_strength: float = 0.45,
     erode_blur: bool = True,
     despeckle: bool = True,
+    strip_smears: bool = False,
+    protect_thin_metal: bool = True,
+    rescue_thin_dark: bool = False,
+    thin_stroke_tint: tuple[float, float, float] = (78.0, 58.0, 42.0),
 ) -> np.ndarray:
     """Unified chroma-key entry point returning uint8 HxWx4 RGBA.
 
     Set `pad_border > 0` (e.g. 12) for foreground covers or wide banners that touch the bottom
     or side edges of the image, preventing wrong border-median background estimation.
+    Optional thin-weapon safeguards (`strip_smears`, `protect_thin_metal`, `rescue_thin_dark`,
+    `rescue_hops=3`) preserve 2-4px polearm/bow/spear shafts and pale steel heads under H.264 4:2:0.
     """
     src = rgb
     if pad_border > 0:
@@ -253,11 +468,30 @@ def key_chroma(
         out = key_video_soft(
             src,
             key=key,
-            despeckle=despeckle,
+            despeckle=despeckle and (rescue_hops <= 1),
             min_area=min_area,
             rescue_radius=rescue_radius,
             rescue_min_area=rescue_min_area,
         )
+        if strip_smears:
+            out = strip_chroma_smears(out, key=key, protect_thin_metal=protect_thin_metal)
+        if despeckle and rescue_hops > 1:
+            al = despeckle_with_rescue(
+                out[..., 3].astype(np.float32) / 255.0,
+                alpha_thr=0.15,
+                min_area=min_area,
+                min_area_frac=min_area_frac,
+                rescue_radius=rescue_radius,
+                rescue_min_area=rescue_min_area,
+                pad_radius=1,
+                max_hops=rescue_hops,
+            )
+            fg = al > 0.04
+            out = out.copy()
+            out[..., 3] = np.where(fg, np.clip(al * 255.0, 0, 255), 0).astype(np.uint8)
+            out[..., :3] = np.where(fg[..., None], out[..., :3], 0)
+        if rescue_thin_dark:
+            out = rescue_thin_dark_strokes(src, out, key=key, tint=thin_stroke_tint)
     elif mode == "linear_unmix":
         out_rgb, alpha = key_linear_unmix(
             src,
@@ -275,12 +509,17 @@ def key_chroma(
                 rescue_radius=rescue_radius,
                 rescue_min_area=rescue_min_area,
                 pad_radius=2,
+                max_hops=rescue_hops,
             )
         alpha = np.where(alpha < 0.08, 0.0, alpha)
         out = np.zeros((src.shape[0], src.shape[1], 4), dtype=np.uint8)
         fg = alpha > 0.0
         out[..., :3] = np.where(fg[..., None], np.clip(out_rgb, 0, 255), 0).astype(np.uint8)
         out[..., 3] = np.clip(alpha * 255.0, 0, 255).astype(np.uint8)
+        if strip_smears:
+            out = strip_chroma_smears(out, key=key, protect_thin_metal=protect_thin_metal)
+        if rescue_thin_dark:
+            out = rescue_thin_dark_strokes(src, out, key=key, tint=thin_stroke_tint)
     else:
         raise ValueError(f"Unknown key mode {mode!r}; choose 'video_soft' or 'linear_unmix'")
 

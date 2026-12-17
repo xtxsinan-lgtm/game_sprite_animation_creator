@@ -5,10 +5,15 @@
  */
 import {
   createAnimState,
+  createCombatPoseFsmState,
   drawMorphTransition,
   drawSpriteFrame,
   pickStaticOrMoveFrame,
+  resolveCombatDeathClip,
+  resolveFacing6Sprite,
+  resolveHexFacing6,
   rigidSelectPose,
+  stepCombatPoseFsm,
   stepUnitAnimState,
   syncMorphTransitions,
 } from '../skills/game-sprite-animation-creator/resources/runtime/sprite_state_machine.js';
@@ -112,6 +117,90 @@ function check(cond, msg) {
     targetRefH: 100,
   });
   check(Math.abs(sz.px - 0.5) < 1e-6 && Math.abs(sz.H - 120) < 1e-6 && c2[0][1] === 560, 'drawSpriteFrame scales by ref_h rather than padded h');
+
+  // drawSpriteFrame supports multi-row cols wrapping (>16383px WebP strips)
+  const c3 = [];
+  const ctx3 = { save() {}, restore() {}, translate() {}, scale() {}, drawImage(...a) { c3.push(a); } };
+  drawSpriteFrame(ctx3, {}, { frames: 12, cols: 6, w: 100, h: 80, anchor_x: 0.5, anchor_y: 1.0, facing: 1 }, 8, 0, 0);
+  check(c3[0][1] === 200 && c3[0][2] === 80, 'drawSpriteFrame maps frame 8 in cols=6 grid to (col=2, row=1)');
+}
+
+// 6) 6-direction hex facing Voronoi hysteresis & graceful 4-dir fallback
+{
+  const se = resolveHexFacing6(Math.cos(Math.PI / 6), Math.sin(Math.PI / 6));
+  const sw = resolveHexFacing6(-Math.cos(Math.PI / 6), Math.sin(Math.PI / 6));
+  const ne = resolveHexFacing6(Math.cos(Math.PI / 6), -Math.sin(Math.PI / 6));
+  const nw = resolveHexFacing6(-Math.cos(Math.PI / 6), -Math.sin(Math.PI / 6));
+  const s = resolveHexFacing6(0, 10, sw);
+  const n = resolveHexFacing6(0, -10, se);
+  check(se.facing6 === 'se' && sw.facing6 === 'sw' && ne.facing6 === 'ne' && nw.facing6 === 'nw', 'resolveHexFacing6 resolves all 4 diagonal hex sectors');
+  check(s.facing6 === 's' && s.dir === -1 && n.facing6 === 'n' && n.dir === 1, 'resolveHexFacing6 resolves S/N cardinals while preserving prior horizontal dir');
+
+  // Hysteresis at exact 60-deg Voronoi boundary (|dx|/dist = 0.50)
+  const stayDiag = resolveHexFacing6(0.50, 0.866, se);
+  const staySouth = resolveHexFacing6(0.50, 0.866, s);
+  check(stayDiag.dirMode === 'diag' && staySouth.dirMode === 'south', 'resolveHexFacing6 0.45/0.55 hysteresis prevents chatter at 60-deg boundary');
+
+  // Sprite routing: _south/_north force flipX=1; missing cardinal falls back to 4-dir
+  const metaFull = {
+    u: { idle: { facing: 1 } }, u_back: { idle: { facing: 1 } },
+    u_south: { idle: { facing: 1 } }, u_north: { idle: { facing: 1 } },
+  };
+  const rS = resolveFacing6Sprite('u', s, metaFull);
+  const rN = resolveFacing6Sprite('u', n, metaFull);
+  check(rS.drawId === 'u_south' && rS.flipX === 1 && rS.isCardinal, 'resolveFacing6Sprite routes south with flipX=1');
+  check(rN.drawId === 'u_north' && rN.flipX === 1 && rN.isCardinal, 'resolveFacing6Sprite routes north with flipX=1');
+  const rWork = resolveFacing6Sprite('u', s, metaFull, { allowCardinal: false });
+  check(rWork.drawId === 'u' && !rWork.isCardinal && rWork.flipX === -1, 'resolveFacing6Sprite falls back to front diagonal when allowCardinal=false');
+  const meta4 = { u: { idle: { facing: 1 } }, u_back: { idle: { facing: 1 } } };
+  const rFbN = resolveFacing6Sprite('u', n, meta4);
+  check(rFbN.drawId === 'u_back' && !rFbN.isCardinal && rFbN.flipX === 1, 'resolveFacing6Sprite gracefully falls back to 4-dir _back when _north missing');
+}
+
+// 7) Pure-presentation Combat Pose-Anchor FSM (6 iron rules)
+{
+  const clips = {
+    idle: { frames: 1, fps: 1, loop: true },
+    move: { frames: 8, fps: 10, loop: true },
+    shoot: { frames: 8, fps: 10, loop: true },
+    clash: { frames: 8, fps: 10, loop: true },
+    dmg: { frames: 1, fps: 1, loop: true },
+    tr_shoot_to_melee: { frames: 8, fps: 16, loop: false },
+    tr_melee_to_shoot: { frames: 8, fps: 16, loop: false },
+    tr_to_dmg: { frames: 6, fps: 12, loop: false },
+    hit_shoot: { frames: 12, fps: 20, loop: false },
+    hit_melee: { frames: 12, fps: 20, loop: false },
+  };
+  const spec = {
+    carry: 'shoot',
+    poses: { idle: 'shoot', attack: 'shoot', moveShoot: 'shoot', melee: 'melee', dmg: 'dmg' },
+    anims: { idle: 'idle', attack: 'shoot', melee: 'clash', dmg: 'dmg', hitShoot: 'hit_shoot', hitMelee: 'hit_melee' },
+    transitions: { 'shoot->melee': 'tr_shoot_to_melee', 'melee->shoot': 'tr_melee_to_shoot' },
+    onDmg: 'tr_to_dmg',
+  };
+  const getClip = (k) => clips[k] || null;
+  const isReady = (k) => Boolean(clips[k]);
+
+  // Rule 1 & Rule 3: mid-transition death pose split (u<0.5 vs u>=0.5) & reverse-clip turnaround
+  const st = createCombatPoseFsmState(spec, 'attack');
+  stepCombatPoseFsm(st, { spec, targetSlot: 'melee', dt: 0.05, getClip });
+  check(st.trKey === 'tr_shoot_to_melee', 'Combat FSM starts shoot->melee transition immediately for urgent melee');
+  stepCombatPoseFsm(st, { spec, targetSlot: 'melee', dt: 0.15, getClip }); // u = 0.15/0.5 = 0.30 (< 0.5)
+  check(resolveCombatDeathClip(spec, st, isReady) === 'hit_shoot', 'Death at u=0.30 (<0.5) preempts with trFromPose hit_shoot');
+  // Turnaround back to attack at u=0.30 (<0.75) -> hands off to dedicated reverse clip at (1-u)*revDur
+  stepCombatPoseFsm(st, { spec, targetSlot: 'attack', dt: 0.05, getClip }); // u = 0.20/0.5 = 0.40 -> revT = 0.60*0.5 = 0.30
+  check(st.trKey === 'tr_melee_to_shoot' && Math.abs(st.trT - 0.30) < 1e-6, 'Mid-transition turnaround switches to dedicated reverse clip at (1-u)*revDur');
+  check(resolveCombatDeathClip(spec, st, isReady) === 'hit_shoot', 'Death at u=0.60 (>=0.5) on melee->shoot preempts with trToPose hit_shoot');
+
+  // Rule 5: bypass clears transition cleanly
+  stepCombatPoseFsm(st, { spec, targetSlot: 'melee', dt: 0.05, getClip, bypass: true });
+  check(st.trKey === null && st.anim === 'melee' && st.pose === 'melee', 'Combat FSM bypass clears active transition with zero stale state');
+  check(resolveCombatDeathClip(spec, st, isReady) === 'hit_melee', 'Death in melee steady state preempts with hit_melee');
+
+  // Rule 4: one-shot dmg trigger & missing hitDmg returns null (no flash back to intact!)
+  stepCombatPoseFsm(st, { spec, targetSlot: 'dmg', dt: 0.05, getClip, triggerDmg: true });
+  check(st.dmgTriggered === true && st.trKey === 'tr_to_dmg', 'Combat FSM triggers one-shot onDmg transition');
+  check(resolveCombatDeathClip(spec, st, isReady) === null, 'Missing hitDmg during dmg returns null instead of flashing intact death');
 }
 
 log(`=== Runtime JS tests: ${pass} passed, ${fail} failed ===`);

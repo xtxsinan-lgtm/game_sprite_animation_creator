@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Unified AI-video-to-WebP sprite strip slicer & atomic publisher (SSOT).
 
-Supports all 3 production animation architectures using shared `chroma_key`, `color_affine`,
+Supports all 4 production animation architectures using shared `chroma_key`, `color_affine`,
 and `qa_sprite_loops` modules:
 
   1. `state-machine` (V3 8-clip Map Token):
@@ -17,9 +17,16 @@ and `qa_sprite_loops` modules:
        Restores exact `1.0 / sc_plate` resolution (from `plates_manifest.json` or explicit scale),
        optional L1 cyclic gallop period search (`endpoint=False`, zero duplicate wrap frame),
        ground baseline `(anchor_x, anchor_y)` anchored to frame 0 (`idle`), affine RGB calibration,
+       optional thin-weapon protection & `release` metadata, multi-row WebP `cols` wrap (>16383 px),
        and `scale: 0.5` (configurable `--res`).
 
-  3. `morph` (Dual-Keyframe State-Transition Strips, e.g. unpack/pack, deploy/stow):
+  3. `transition` (Active-Window A->B Combat Transitions & Fall Clips):
+       Foreground-union L1 energy active motion window detection (skips frozen head/tail padding),
+       thin metal/polearm shaft protection + broad chroma-smear stripping, dual-endpoint continuous
+       linear affine RGB calibration (`g(u) = (1-u)*g_A + u*g_B`), multi-row WebP auto-wrapping,
+       and built-in offline QA telemetry (endpoint RGB drift, chroma spill, dead-frame run).
+
+  4. `morph` (Dual-Keyframe State-Transition Strips, e.g. unpack/pack, deploy/stow):
        Auto-detects active motion span (or honors manual `[start, end]`), calibrates RGB to the
        static start or end sprite, crops tightly around ONLY the `[first, last]` endpoint union
        (ignoring stray exiting particles/creatures), and exports `{cx, cy, ref_w_frac}` for exact
@@ -53,9 +60,161 @@ from _common import (
     resize_premult,
     save_json_atomic,
 )
-from chroma_key import key_chroma
-from color_affine import apply_affine_color, color_mean_drift, fit_affine_color
+from chroma_key import key_chroma, measure_chroma_spill
+from color_affine import apply_affine_color, color_mean_drift, fit_affine_color, interpolate_affine
 import qa_sprite_loops as qa
+
+WEBP_MAX_W = 16383
+
+
+def _chroma_fg_mask_small(rgb: np.ndarray, key: str = "magenta") -> np.ndarray:
+    """Fast foreground mask on downscaled RGB video frames for active-window detection."""
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    if key == "magenta":
+        return (r < 178.0) | (b < 178.0) | (np.minimum(r, b) - g < 48.0)
+    if key == "green":
+        return (g < 178.0) | (g - np.maximum(r, b) < 48.0)
+    raise ValueError(f"Unsupported chroma key {key!r}; choose 'magenta' or 'green'")
+
+
+def detect_transition_window(
+    frames_rgb: list[np.ndarray],
+    n_frames: int,
+    *,
+    key: str = "magenta",
+) -> tuple[int, int]:
+    """Locate active motion window [f_start, f_end] for short A->B transitions via foreground L1 energy.
+
+    Skips static frozen head/tail frames where AI video lingers on the first/last plate so the
+    extracted strip starts moving immediately and settles crisply on the target pose.
+    """
+    n = len(frames_rgb)
+    if n <= n_frames + 2:
+        return (0, max(0, n - 1))
+    sm = [cv2.resize(f, (320, 180)).astype(np.float32) for f in frames_rgb]
+    fg_union = np.zeros((180, 320), dtype=bool)
+    for rgb in sm:
+        fg_union |= _chroma_fg_mask_small(rgb, key=key)
+    if int(fg_union.sum()) < 80:
+        return (0, n - 1)
+
+    diffs = np.zeros(n, dtype=np.float32)
+    for k in range(1, n):
+        diffs[k] = float(np.abs(sm[k][fg_union] - sm[k - 1][fg_union]).mean())
+    d_max = float(diffs.max())
+    if d_max < 1.0:
+        return (0, n - 1)
+
+    thr = max(1.2, 0.08 * d_max)
+    active = np.where(diffs >= thr)[0]
+    if active.size == 0:
+        return (0, n - 1)
+    # Include 1 frame before onset (exact source pose) and 1 frame after settling (exact target pose)
+    sa = max(0, int(active[0]) - 1)
+    sb = min(n - 1, int(active[-1]) + 1)
+    if sb - sa < n_frames - 1:
+        mid = (sa + sb) // 2
+        half = (n_frames - 1) // 2
+        sa = max(0, min(n - n_frames, mid - half))
+        sb = min(n - 1, sa + n_frames - 1)
+    return (sa, sb)
+
+
+def detect_fall_window(
+    frames_rgb: list[np.ndarray],
+    n_frames: int,
+    *,
+    key: str = "magenta",
+) -> tuple[int, int]:
+    """Locate active foreground span [f_start, f_end] for one-shot fall / death clips."""
+    n = len(frames_rgb)
+    if n <= n_frames + 2:
+        return (0, max(0, n - 1))
+    sm = [cv2.resize(f, (320, 180)).astype(np.float32) for f in frames_rgb]
+    fg_union = np.zeros((180, 320), dtype=bool)
+    for rgb in sm:
+        fg_union |= _chroma_fg_mask_small(rgb, key=key)
+    if int(fg_union.sum()) < 80:
+        return (0, max(0, n - 2))
+    end_ref = sm[n - 2]
+    se = n - 2
+    for k in range(n - 3, int(n * 0.28), -1):
+        if float(np.abs(sm[k][fg_union] - end_ref[fg_union]).mean()) > 4.0:
+            se = min(n - 1, k + 3)
+            break
+    st_ref = sm[0]
+    sa = 0
+    for k in range(1, min(int(n * 0.25), max(1, se - n_frames))):
+        if float(np.abs(sm[k][fg_union] - st_ref[fg_union]).mean()) > 4.0:
+            sa = max(0, k - 2)
+            break
+    return (sa, min(n - 1, max(sa + n_frames - 1, se)))
+
+
+def count_dead_frames(frames_rgba: list[np.ndarray], diff_thr: float = 0.8) -> int:
+    """Count maximum consecutive near-identical frames (foreground RGB L1 diff < diff_thr)."""
+    max_run = 0
+    cur = 0
+    for k in range(1, len(frames_rgba)):
+        a0, a1 = frames_rgba[k - 1], frames_rgba[k]
+        m = (a0[..., 3] > 32) | (a1[..., 3] > 32)
+        if not np.any(m):
+            continue
+        diff = float(np.abs(a1[m, :3].astype(np.float32) - a0[m, :3].astype(np.float32)).mean())
+        if diff < diff_thr:
+            cur += 1
+            max_run = max(max_run, cur)
+        else:
+            cur = 0
+    return max_run
+
+
+def build_release_meta(
+    release_cfg: dict[str, Any] | None,
+    cx_on_plate: float,
+    foot_y_on_plate: float,
+    sc_plate: float,
+    n_frames: int,
+) -> dict[str, Any] | None:
+    """Convert raw video plate release coords {frame, at:[x,y], deg} to anchor-relative strip px."""
+    if not release_cfg:
+        return None
+    frame = int(release_cfg["frame"])
+    if not (0 <= frame < n_frames):
+        raise ValueError(f"release.frame={frame} outside valid strip range 0..{n_frames - 1}")
+    at = release_cfg["at"]
+    return {
+        "deg": float(release_cfg.get("deg", 0.0)),
+        "frame": frame,
+        "x": round((float(at[0]) - float(cx_on_plate)) / float(sc_plate), 1),
+        "y": round((float(foot_y_on_plate) - float(at[1])) / float(sc_plate), 1),
+    }
+
+
+def pack_frames_grid(
+    frames_rgba: list[np.ndarray],
+    *,
+    max_strip_w: int = WEBP_MAX_W,
+    wrap_cols: int = 6,
+) -> tuple[np.ndarray, int]:
+    """Pack equal-sized RGBA frames into 1xN strip or multi-row grid when width exceeds max_strip_w."""
+    n = len(frames_rgba)
+    if n == 0:
+        raise ValueError("pack_frames_grid requires at least 1 frame")
+    fh, fw = frames_rgba[0].shape[:2]
+    cols = 0
+    if fw * n > max_strip_w:
+        cols = max(1, min(int(wrap_cols), max(1, max_strip_w // max(1, fw))))
+        rows = (n + cols - 1) // cols
+        canvas = np.zeros((fh * rows, fw * cols, 4), dtype=np.uint8)
+        for i, fr in enumerate(frames_rgba):
+            c, r = i % cols, i // cols
+            canvas[r * fh:(r + 1) * fh, c * fw:(c + 1) * fw] = fr
+    else:
+        canvas = np.zeros((fh, fw * n, 4), dtype=np.uint8)
+        for i, fr in enumerate(frames_rgba):
+            canvas[:, i * fw:(i + 1) * fw] = fr
+    return canvas, cols
 
 
 def alpha_diff(a: np.ndarray, b: np.ndarray) -> float:
@@ -714,22 +873,34 @@ def cmd_combat(args: argparse.Namespace) -> int:
         cyclic = bool(item.get("cyclic_refine", False))
         s0 = max(0, int(item.get("window_start", max(0, len(raw) // 6))))
         e0 = min(len(raw) - 1, int(item.get("window_end", len(raw) - max(1, len(raw) // 8))))
-        if cyclic:
+        overrides = item.get("frame_overrides")
+        if overrides and len(overrides) == n_frames and max(overrides) < len(raw):
+            sa, sb = int(min(overrides)), int(max(overrides))
+            idxs = [int(i) for i in overrides]
+        elif cyclic:
             sa, sb = find_best_cyclic_span_rgb(raw, s0, e0, min_p=int(item.get("min_period", 12)), max_p=int(item.get("max_period", 30)))
             idxs = np.linspace(sa, sb, n_frames, endpoint=False).round().astype(int).tolist()
         else:
             sa, sb = s0, e0
             idxs = np.linspace(sa, sb, n_frames, endpoint=not loop).round().astype(int).tolist()
 
-        k0 = key_chroma(raw[0], key=args.key, mode=args.key_mode)
+        key_kw = {
+            "key": args.key,
+            "mode": args.key_mode,
+            "strip_smears": bool(item.get("strip_smears", False)),
+            "protect_thin_metal": bool(item.get("protect_thin_metal", True)),
+            "rescue_thin_dark": bool(item.get("rescue_thin_dark", False)),
+            "rescue_hops": int(item.get("rescue_hops", 3 if item.get("protect_thin_metal") and item.get("strip_smears") else 1)),
+        }
+        k0 = key_chroma(raw[0], **key_kw)
         gains, biases = fit_affine_color(k0, idle_rgba, alpha_thr=200, gain_bounds=(0.85, 1.15), bias_bounds=(-18.0, 18.0))
         ys0, xs0 = np.where(k0[..., 3] > 30)
         if xs0.size == 0:
             raise RuntimeError(f"{cid}: frame 0 empty after chroma-key")
-        ref_cx = float((xs0.min() + xs0.max()) * 0.5)
-        ref_by = float(ys0.max())
+        ref_cx = float(item.get("cx_on_plate", (xs0.min() + xs0.max()) * 0.5))
+        ref_by = float(item.get("foot_y_on_plate", ys0.max()))
 
-        keyed = [apply_affine_color(key_chroma(raw[i], key=args.key, mode=args.key_mode), gains, biases) for i in idxs]
+        keyed = [apply_affine_color(key_chroma(raw[i], **key_kw), gains, biases) for i in idxs]
         xs_all, ys_all = [], []
         for fr in keyed:
             ys, xs = np.where(fr[..., 3] > 20)
@@ -744,26 +915,29 @@ def cmd_combat(args: argparse.Namespace) -> int:
         fw, fh = max(1, int(round(cw / sc_plate))), max(1, int(round(ch / sc_plate)))
         ax, ay = round((ref_cx - x0) / cw, 4), round((ref_by - y0) / ch, 4)
 
-        strip = Image.new("RGBA", (fw * n_frames, fh), (0, 0, 0, 0))
+        resized_frames = [resize_premult(fr[y0:y1, x0:x1], fw, fh) for fr in keyed]
+        strip_arr, cols = pack_frames_grid(resized_frames)
+        strip = Image.fromarray(strip_arr, "RGBA")
         sample_show = set(np.linspace(0, n_frames - 1, min(6, n_frames)).round().astype(int).tolist())
-        thumbs = []
-        for i, fr in enumerate(keyed):
-            crop = Image.fromarray(resize_premult(fr[y0:y1, x0:x1], fw, fh), "RGBA")
-            strip.paste(crop, (i * fw, 0))
-            if i in sample_show:
-                thumbs.append((f"#{i}", crop))
+        thumbs = [(f"#{i}", Image.fromarray(rs, "RGBA")) for i, rs in enumerate(resized_frames) if i in sample_show]
 
         out_webp = args.out / f"{cid}.webp"
         atomic_save_image(strip, out_webp, backup_dir=args.backup, quality=args.quality, method=4)
         u_entry = units_m.setdefault(uid, {})
         old_m = u_entry.get(clip, {})
-        u_entry[clip] = {
+        entry: dict[str, Any] = {
             "anchor_x": ax, "anchor_y": ay, "facing": int(item.get("facing", old_m.get("facing", 1))),
             "fps": fps, "frames": n_frames, "h": fh, "loop": loop,
             "scale": round(1.0 / max(1, args.res), 4), "w": fw,
         }
+        if cols:
+            entry["cols"] = cols
+        rel = build_release_meta(item.get("release"), ref_cx, ref_by, sc_plate, n_frames)
+        if rel is not None:
+            entry["release"] = rel
+        u_entry[clip] = entry
         drift = color_mean_drift(apply_affine_color(k0, gains, biases), idle_rgba)
-        print(f"[OK] {cid}.webp: {n_frames}f@{fps} {fw}x{fh} span=[{sa},{sb}] sc={sc_plate:.3f} drift={drift['max_abs']}")
+        print(f"[OK] {cid}.webp: {n_frames}f@{fps} {fw}x{fh} cols={cols} span=[{sa},{sb}] sc={sc_plate:.3f} drift={drift['max_abs']}")
         qc_rows.append((cid, thumbs))
 
     save_json_atomic(args.meta, meta)
@@ -849,6 +1023,203 @@ def cmd_morph(args: argparse.Namespace) -> int:
     return 0
 
 
+def _resolve_plate_path(spec_val: str | None, plates_dir: Path | None) -> Path | None:
+    if not spec_val:
+        return None
+    p = Path(spec_val)
+    if p.is_file():
+        return p
+    if plates_dir is not None:
+        cand = plates_dir / spec_val
+        if cand.is_file():
+            return cand
+    return None
+
+
+def cmd_transition(args: argparse.Namespace) -> int:
+    """Slice combat state-transition (tr_*) & fall (hit_*) clips with active-window detection,
+    thin-weapon protection, dual-endpoint continuous linear affine RGB calibration, and QA checks.
+    """
+    cfg = load_json(args.config)
+    jobs = cfg["jobs"] if isinstance(cfg, dict) and "jobs" in cfg else cfg
+    plates_mf = load_json(args.plates_manifest).get("plates", {}) if (args.plates_manifest and args.plates_manifest.is_file()) else {}
+    meta = load_json(args.meta) if args.meta.is_file() else {"units": {}}
+    units_m = meta["units"] if "units" in meta and isinstance(meta["units"], dict) else meta
+    only = {s.strip() for s in args.only.split(",") if s.strip()} or None
+    qc_rows = []
+    report: dict[str, Any] = {}
+    qa_warnings: list[str] = []
+
+    for item in jobs:
+        uid, clip = str(item["uid"]), str(item["clip"])
+        jid = str(item.get("id", f"{uid}_{clip}"))
+        if only and uid not in only and jid not in only:
+            continue
+        mp4 = args.videos / item.get("video", f"{jid}.mp4")
+        if not mp4.is_file():
+            print(f"[SKIP] missing {mp4}")
+            continue
+
+        raw = read_video_rgb(mp4, min_frames=args.min_frames)
+        nf_vid = len(raw)
+        n_frames = int(item.get("frames", item.get("target_frames", 8)))
+        fps = int(item.get("fps", item.get("target_fps", 14)))
+        loop = bool(item.get("loop", False))
+        mode = str(item.get("mode", "transition"))
+
+        overrides = item.get("frame_overrides")
+        if overrides and len(overrides) == n_frames and max(overrides) < nf_vid:
+            sa, sb = int(min(overrides)), int(max(overrides))
+            idxs = [int(i) for i in overrides]
+        elif mode == "fall":
+            sa, sb = detect_fall_window(raw, n_frames, key=args.key)
+            idxs = np.linspace(sa, sb, n_frames).round().astype(int).tolist()
+        else:
+            sa, sb = detect_transition_window(raw, n_frames, key=args.key)
+            idxs = np.linspace(sa, sb, n_frames).round().astype(int).tolist()
+
+        protect_thin = bool(item.get("protect_thin_metal", True))
+        strip_smears = bool(item.get("strip_smears", True))
+        rescue_thin = bool(item.get("rescue_thin_dark", False))
+        rescue_hops = int(item.get("rescue_hops", 3 if protect_thin else 1))
+        rescue_radius = int(item.get("rescue_radius", 60 if mode == "fall" else 18))
+        key_kw = {
+            "key": args.key,
+            "mode": args.key_mode,
+            "min_area": int(item.get("min_area", 120)),
+            "rescue_radius": rescue_radius,
+            "rescue_min_area": int(item.get("rescue_min_area", 8)),
+            "rescue_hops": rescue_hops,
+            "strip_smears": strip_smears,
+            "protect_thin_metal": protect_thin,
+            "rescue_thin_dark": rescue_thin,
+        }
+
+        raw_keyed = [key_chroma(raw[fi], **key_kw) for fi in idxs]
+
+        # Dual-endpoint continuous linear affine RGB calibration: g(u)=(1-u)g_a+u*g_b
+        p_first = _resolve_plate_path(item.get("first_plate", item.get("first")), args.plates_dir)
+        p_last = _resolve_plate_path(item.get("last_plate", item.get("last")), args.plates_dir)
+        ref_a = ref_b = None
+        if p_first is not None:
+            ref_a = key_chroma(np.asarray(Image.open(p_first).convert("RGB")), **key_kw)
+        elif args.idle_dir and (args.idle_dir / f"{uid}_idle.webp").is_file():
+            ref_a = np.asarray(Image.open(args.idle_dir / f"{uid}_idle.webp").convert("RGBA"))
+        if p_last is not None:
+            ref_b = ref_a if (p_first is not None and p_last == p_first) else key_chroma(np.asarray(Image.open(p_last).convert("RGB")), **key_kw)
+        else:
+            ref_b = ref_a
+
+        if ref_a is not None and ref_b is not None:
+            g_a, b_a = fit_affine_color(raw_keyed[0], ref_a, alpha_thr=200, gain_bounds=(0.85, 1.15), bias_bounds=(-18.0, 18.0))
+            g_b, b_b = fit_affine_color(raw_keyed[-1], ref_b, alpha_thr=200, gain_bounds=(0.85, 1.15), bias_bounds=(-18.0, 18.0))
+            denom = max(1, len(raw_keyed) - 1)
+            keyed = []
+            for k, fr in enumerate(raw_keyed):
+                g_u, b_u = interpolate_affine(g_a, b_a, g_b, b_b, k / float(denom))
+                keyed.append(apply_affine_color(fr, g_u, b_u))
+            drift_a = float(color_mean_drift(keyed[0], ref_a)["max_abs"])
+            drift_b = float(color_mean_drift(keyed[-1], ref_b)["max_abs"])
+        else:
+            g_a = g_b = np.ones(3, dtype=np.float32)
+            b_a = b_b = np.zeros(3, dtype=np.float32)
+            keyed = raw_keyed
+            drift_a = drift_b = 0.0
+
+        dead_run = count_dead_frames(keyed)
+
+        ys0, xs0 = np.where(keyed[0][..., 3] > 24)
+        if xs0.size == 0:
+            raise RuntimeError(f"{jid}: frame 0 empty after chroma-key")
+        pm = plates_mf.get(uid, {})
+        sc_plate = float(item.get("sc_plate", pm.get("sc_plate", 1.0)))
+        cx = float(item.get("cx_on_plate", pm.get("fg_cx", (xs0.min() + xs0.max()) * 0.5)))
+        fy = float(item.get("foot_y_on_plate", pm.get("fg_by", ys0.max())))
+
+        xs_all, ys_all = [], []
+        for fr in keyed:
+            ys, xs = np.where(fr[..., 3] > 24)
+            if xs.size:
+                xs_all.extend([int(xs.min()), int(xs.max())])
+                ys_all.extend([int(ys.min()), int(ys.max())])
+        if not xs_all:
+            raise RuntimeError(f"{jid}: empty foreground across all selected frames")
+
+        pad = int(item.get("pad", 8))
+        H_v, W_v = raw[0].shape[:2]
+        x0 = max(0, min(xs_all) - pad)
+        x1 = min(W_v, max(xs_all) + pad + 1)
+        y0 = max(0, min(ys_all) - pad)
+        y1 = min(H_v, max(max(ys_all), int(round(fy))) + pad)
+        cw, ch = x1 - x0, y1 - y0
+        fw = max(1, int(round(cw / sc_plate)))
+        fh = max(1, int(round(ch / sc_plate)))
+        ax = round(float((cx - x0) / cw), 4)
+        ay = round(float((fy - y0) / ch), 4)
+
+        resized = [resize_premult(fr[y0:y1, x0:x1], fw, fh) for fr in keyed]
+        max_spill = max((measure_chroma_spill(rs, key=args.key)["spill_pct"] for rs in resized), default=0.0)
+        strip_arr, cols = pack_frames_grid(resized)
+        strip_w = int(strip_arr.shape[1])
+
+        out_webp = args.out / f"{jid}.webp"
+        atomic_save_image(Image.fromarray(strip_arr, "RGBA"), out_webp, backup_dir=args.backup, quality=args.quality, method=4)
+
+        u_entry = units_m.setdefault(uid, {})
+        old_m = u_entry.get(clip, {})
+        entry: dict[str, Any] = {
+            "anchor_x": ax, "anchor_y": ay, "facing": int(item.get("facing", old_m.get("facing", 1))),
+            "fps": fps, "frames": n_frames, "h": fh, "loop": loop,
+            "scale": round(1.0 / max(1, args.res), 4), "w": fw,
+        }
+        if cols:
+            entry["cols"] = cols
+        rel = build_release_meta(item.get("release"), cx, fy, sc_plate, n_frames)
+        if rel is not None:
+            entry["release"] = rel
+        u_entry[clip] = entry
+
+        qa_flags: list[str] = []
+        if strip_w > WEBP_MAX_W:
+            qa_flags.append(f"strip_w={strip_w}>{WEBP_MAX_W}")
+        if max_spill > 0.05:
+            qa_flags.append(f"spill={max_spill:.4f}%")
+        if drift_a > 2.5 or drift_b > 2.5:
+            qa_flags.append(f"rgb_drift=({drift_a:.2f},{drift_b:.2f})")
+        if mode != "fall" and dead_run > 1:
+            qa_flags.append(f"dead_run={dead_run}")
+        if qa_flags:
+            qa_warnings.append(f"{jid}: {', '.join(qa_flags)}")
+
+        report[jid] = {
+            "clip": clip, "cols": cols, "dead_run": dead_run,
+            "drift_a": round(drift_a, 2), "drift_b": round(drift_b, 2),
+            "gain_a": np.round(g_a, 4).tolist(), "bias_a": np.round(b_a, 2).tolist(),
+            "gain_b": np.round(g_b, 4).tolist(), "bias_b": np.round(b_b, 2).tolist(),
+            "idxs": idxs, "max_spill_pct": round(max_spill, 4), "qa_flags": qa_flags,
+            "uid": uid, "window": [sa, sb],
+        }
+        sample_show = set(np.linspace(0, n_frames - 1, min(8, n_frames)).round().astype(int).tolist())
+        thumbs = [(f"#{i}", Image.fromarray(rs, "RGBA")) for i, rs in enumerate(resized) if i in sample_show]
+        qc_rows.append((f"{jid} ({n_frames}f@{fps})", thumbs))
+        print(
+            f"[OK] {jid}.webp: {n_frames}f@{fps} {fw}x{fh} cols={cols} win=[{sa},{sb}] "
+            f"drift=({drift_a:.2f},{drift_b:.2f}) dead={dead_run} spill={max_spill:.4f}%"
+        )
+
+    save_json_atomic(args.meta, meta)
+    save_json_atomic(args.out / "transition_report.json", report)
+    if args.sheets and qc_rows:
+        qc_p = args.sheets / "transition_strips_keyed_qc.jpg"
+        make_contact_grid(qc_rows, qc_p, cell_w=240, cell_h=190)
+        print(f"[OK] QC sheet -> {qc_p}")
+    if qa_warnings and args.fail_on_qa:
+        for w in qa_warnings:
+            print(f"[QA-FAIL] {w}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Unified AI-video-to-WebP sprite strip slicer")
     sub = ap.add_subparsers(dest="mode", required=True)
@@ -892,6 +1263,24 @@ def main() -> int:
     cb.add_argument("--min-frames", type=int, default=16)
     cb.add_argument("--quality", type=int, default=86)
 
+    tr = sub.add_parser("transition", help="Active-window A->B combat transitions & fall clips with dual-endpoint affine calibration")
+    tr.add_argument("--config", type=Path, required=True)
+    tr.add_argument("--videos", type=Path, required=True)
+    tr.add_argument("--out", type=Path, required=True)
+    tr.add_argument("--meta", type=Path, required=True)
+    tr.add_argument("--plates-dir", type=Path, default=None)
+    tr.add_argument("--idle-dir", type=Path, default=None)
+    tr.add_argument("--plates-manifest", type=Path, default=None)
+    tr.add_argument("--sheets", type=Path, default=None)
+    tr.add_argument("--backup", type=Path, default=None)
+    tr.add_argument("--only", default="")
+    tr.add_argument("--key", choices=["magenta", "green"], default="magenta")
+    tr.add_argument("--key-mode", choices=["video_soft", "linear_unmix"], default="video_soft")
+    tr.add_argument("--res", type=int, default=2, help="HiDPI factor (2 -> meta scale: 0.5)")
+    tr.add_argument("--min-frames", type=int, default=16)
+    tr.add_argument("--quality", type=int, default=86)
+    tr.add_argument("--fail-on-qa", action="store_true", help="Exit non-zero if any strip triggers QA flags")
+
     mp = sub.add_parser("morph", help="Dual-keyframe one-shot state-morph strips (unpack/pack)")
     mp.add_argument("--config", type=Path, required=True)
     mp.add_argument("--videos", type=Path, required=True)
@@ -910,6 +1299,8 @@ def main() -> int:
         return cmd_state_machine(args)
     if args.mode == "combat":
         return cmd_combat(args)
+    if args.mode == "transition":
+        return cmd_transition(args)
     return cmd_morph(args)
 
 

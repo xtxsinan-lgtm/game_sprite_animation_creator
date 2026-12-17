@@ -88,6 +88,26 @@ def apply_affine_color(rgba: np.ndarray, gains: np.ndarray, biases: np.ndarray) 
     return out.round().clip(0, 255).astype(np.uint8)
 
 
+def interpolate_affine(
+    gain_a: np.ndarray,
+    bias_a: np.ndarray,
+    gain_b: np.ndarray,
+    bias_b: np.ndarray,
+    u: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Continuously interpolate dual-endpoint linear affine RGB transforms at progress u in [0, 1].
+
+    Used for A -> B state transition and morph strips so frame 0 matches source sprite A and the
+    final frame matches target sprite B with zero piecewise color kinks.
+    """
+    t = float(np.clip(u, 0.0, 1.0))
+    ga = np.asarray(gain_a, dtype=np.float32)
+    ba = np.asarray(bias_a, dtype=np.float32)
+    gb = np.asarray(gain_b, dtype=np.float32)
+    bb = np.asarray(bias_b, dtype=np.float32)
+    return (1.0 - t) * ga + t * gb, (1.0 - t) * ba + t * bb
+
+
 def color_mean_drift(
     src_rgba: np.ndarray,
     ref_rgba: np.ndarray,

@@ -89,6 +89,14 @@ Before animating anything, static sprites went through **4 full style pivots**:
 - **Symptom:** Navigating AI Studio to `model=genie-4` redirected to `/live?model=genie-4` (an interactive streaming world session), not an offline deterministic first/last-frame MP4 endpoint.
 - **Fix:** `ai_studio_video_runner.py` fails fast on `/live` redirects; use dedicated image-to-video endpoints (e.g., `gemini-omni-1.2-flash`, `gemini-omni-1.1-flash`).
 
+### Case L · Overworld Figure-Ground Luminance Collision
+- **Symptom:** Pastel/mineral-wash overworld units blended into parchment/grassland terrain (`lum ~149 / sat 0.33` vs terrain `lum ~156 / sat 0.36`), while adding artificial thick paper outlines looked sticker-like.
+- **Fix:** `contrast_calibrate.py` applies hue-preserving power-law luminance darkening (`L' = white · L^gamma`) + gray-axis saturation lift while leaving alpha pixel-exact (`WebP exact=True`) and logging SHA-256 hashes in a ledger so retries never double-apply. At runtime, pair with soft silhouette-blurred local terrain desaturation + deepened foot contact shadows instead of hard outlines.
+
+### Case M · Thin Metal Polearm Heads Eaten by Chroma Smear Removal & Frozen Transition Padding
+- **Symptom:** (1) Under H.264 4:2:0, thin `3–6 px` steel spear/halberd blades picked up a `1–2 px` lavender rim that naive slash-smear killers dilated and deleted; (2) short A→B combat transitions lingered motionless on frame 0 and the final plate, creating visible dead-frame stalls; (3) mounted archers using a single `skirmish` clip shot into thin air while advancing out of range or routing.
+- **Fix:** (1) `strip_chroma_smears(..., protect_thin_metal=True)` neutralizes thin lavender rims hugging opaque metal to grey while deleting broad `>= 5 px` slash smears, paired with `rescue_hops=3` and `rescue_thin_dark_strokes`; (2) `video_to_strips.py transition` trims frozen head/tail frames via foreground L1 energy and interpolates dual-endpoint linear affine RGB (`g(u) = (1-u)*g_A + u*g_B`); (3) decouple `move`, `charge`, `skirmish`/`shoot`, and `move_shoot` behind the Pose-Anchor FSM (`stepCombatPoseFsm` + `resolveCombatDeathClip`).
+
 ---
 
 ## 4. Empirical Production Benchmarks (Reference Telemetry)

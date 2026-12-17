@@ -1,0 +1,33 @@
+{
+  "_generated_by": "Gemini Pro Next (Effort: Medium)",
+  "glob": "unit_*.webp",
+  "webp_quality": 92,
+  "default": {
+    "gamma": 1.36,
+    "sat_k": 1.20,
+    "white": 1.00
+  },
+  "rules": [
+    {
+      "label": "pale_robe_override",
+      "match": "^unit_diplomat_(?!tier2)",
+      "gamma": 1.75,
+      "sat_k": 1.32,
+      "white": 0.96
+    },
+    {
+      "label": "light_coat_faction",
+      "match": "^unit_nomad_",
+      "gamma": 1.62,
+      "sat_k": 1.20,
+      "white": 0.93
+    },
+    {
+      "label": "warm_oasis_faction",
+      "match": "^unit_oasis_",
+      "gamma": 1.36,
+      "sat_k": 1.22,
+      "white": 1.00
+    }
+  ]
+}

@@ -308,6 +308,9 @@ export function drawSpriteFrame(
   const W = meta.w * px;
   const H = meta.h * px;
   const fi = ((frameIndex | 0) % Math.max(1, meta.frames || 1) + Math.max(1, meta.frames || 1)) % Math.max(1, meta.frames || 1);
+  const cols = meta.cols > 0 ? (meta.cols | 0) : 0;
+  const srcX = cols ? (fi % cols) * meta.w : fi * meta.w;
+  const srcY = cols ? Math.floor(fi / cols) * meta.h : 0;
   const flip = (dir || 1) * (meta.facing || 1);
 
   ctx.save();
@@ -318,11 +321,334 @@ export function drawSpriteFrame(
     ctx.save();
     ctx.globalAlpha = silhouetteAlpha;
     for (const [ex, ey] of [[-e, 0], [e, 0], [0, -e], [0, e]]) {
-      ctx.drawImage(silhouette, fi * meta.w, 0, meta.w, meta.h, -meta.anchor_x * W + ex, -meta.anchor_y * H + ey, W, H);
+      ctx.drawImage(silhouette, srcX, srcY, meta.w, meta.h, -meta.anchor_x * W + ex, -meta.anchor_y * H + ey, W, H);
     }
     ctx.restore();
   }
-  ctx.drawImage(img, fi * meta.w, 0, meta.w, meta.h, -meta.anchor_x * W, -meta.anchor_y * H, W, H);
+  ctx.drawImage(img, srcX, srcY, meta.w, meta.h, -meta.anchor_x * W, -meta.anchor_y * H, W, H);
   ctx.restore();
   return { W, H, px };
+}
+
+// ============================================================================
+// 6-Direction Flat-Top Hex Facing SSOT (Voronoi 60/120 deg + Hysteresis)
+// ============================================================================
+
+export const HEX_CARDINAL_ENTER_AX = 0.45;
+export const HEX_CARDINAL_EXIT_AX = 0.55;
+
+/**
+ * Pure 6-direction facing resolver for flat-top odd-q hex grids.
+ *
+ * Neighbor bearings are +-30 deg (SE/NE), +-150 deg (SW/NW), and +-90 deg (S/N), with Voronoi
+ * boundaries at +-60 / +-120 deg (|dx|/dist = 0.50). A narrow 0.45/0.55 hysteresis band prevents
+ * 1-2 frame chatter on curved turns. Cardinal S/N preserves the prior horizontal `dir` so units
+ * missing `_south`/`_north` sheets fall back smoothly to 4-direction (`diag` + `_back`).
+ */
+export function resolveHexFacing6(dx, dy, prev = null, minDist = 1e-4) {
+  let dir = (prev && (prev.dir === 1 || prev.dir === -1)) ? prev.dir : 1;
+  let dirY = (prev && (prev.dirY === 1 || prev.dirY === -1)) ? prev.dirY : 1;
+  let dirMode = (prev && (prev.dirMode === 'south' || prev.dirMode === 'north' || prev.dirMode === 'diag'))
+    ? prev.dirMode
+    : 'diag';
+  const dist = Math.hypot(dx, dy);
+  if (dist > minDist) {
+    const ax = Math.abs(dx) / dist;
+    const ay = Math.abs(dy) / dist;
+    const wasCardinal = dirMode === 'south' || dirMode === 'north';
+    const isCardinal = wasCardinal ? (ax < HEX_CARDINAL_EXIT_AX) : (ax < HEX_CARDINAL_ENTER_AX);
+    if (isCardinal) {
+      if (dy !== 0) dirY = dy < 0 ? -1 : 1;
+      dirMode = dirY < 0 ? 'north' : 'south';
+    } else {
+      dirMode = 'diag';
+      if (ax > 0.35) dir = dx > 0 ? 1 : -1;
+      if (ay > 0.25) dirY = dy < 0 ? -1 : 1;
+    }
+  }
+  const facing6 = dirMode === 'south'
+    ? 's'
+    : (dirMode === 'north' ? 'n' : `${dirY < 0 ? 'n' : 's'}${dir > 0 ? 'e' : 'w'}`);
+  return { dir, dirY, dirMode, facing6 };
+}
+
+/**
+ * Route a 6-direction facing state to the best available sprite ID & horizontal flip (`flipX`).
+ * Cardinal `_south`/`_north` sheets always use `flipX = 1`; missing sheets gracefully fall back
+ * to `_back` (when dirY < 0) or the base front diagonal sheet.
+ */
+export function resolveFacing6Sprite(
+  baseId,
+  facingState,
+  metaMap,
+  { allowCardinal = true, defaultFacing = 1 } = {},
+) {
+  const f = facingState || { dir: 1, dirY: 1, dirMode: 'diag' };
+  let drawId = baseId;
+  let isCardinal = false;
+  if (allowCardinal && metaMap) {
+    if (f.dirMode === 'south' && metaMap[`${baseId}_south`]) {
+      drawId = `${baseId}_south`;
+      isCardinal = true;
+    } else if (f.dirMode === 'north' && metaMap[`${baseId}_north`]) {
+      drawId = `${baseId}_north`;
+      isCardinal = true;
+    } else if (f.dirY < 0 && metaMap[`${baseId}_back`]) {
+      drawId = `${baseId}_back`;
+    }
+  }
+  const byAnim = metaMap ? metaMap[drawId] : null;
+  const baseMeta = (byAnim && (byAnim.idle || byAnim.move || Object.values(byAnim)[0])) || null;
+  const nativeFacing = (baseMeta && baseMeta.facing) || defaultFacing;
+  const flipX = isCardinal ? 1 : ((f.dir || 1) * nativeFacing);
+  return { drawId, isCardinal, flipX };
+}
+
+// ============================================================================
+// Pure-Presentation Combat Pose-Anchor FSM (6 Iron Rules)
+// ============================================================================
+
+export const COMBAT_FSM_DEFAULTS = Object.freeze({
+  maxPhaseWait: 0.12,
+  minDwellSec: 0.20,
+  reverseHandoffU: 0.75,
+});
+
+export function combatPoseOf(spec, slot) {
+  if (spec && spec.poses && slot && Object.prototype.hasOwnProperty.call(spec.poses, slot)) {
+    return spec.poses[slot];
+  }
+  if (slot === 'melee') return 'melee';
+  if (slot === 'dmg') return 'dmg';
+  return 'idle';
+}
+
+export function combatTransitionKeyOf(spec, fromSlot, fromPose, toSlot, toPose) {
+  if (!spec) return null;
+  if (fromSlot !== toSlot && spec.slotTransitions) {
+    const k = spec.slotTransitions[`${fromSlot}->${toSlot}`];
+    if (k) return k;
+  }
+  if (fromPose !== toPose && spec.transitions) {
+    const k = spec.transitions[`${fromPose}->${toPose}`];
+    if (k) return k;
+  }
+  return null;
+}
+
+export function createCombatPoseFsmState(spec, initialSlot = 'idle') {
+  return {
+    anim: initialSlot,
+    pose: combatPoseOf(spec, initialSlot),
+    animT: 0,
+    phase: 0,
+    jitter: 1,
+    stayT: 0,
+    trKey: null,
+    trFromPose: null,
+    trToPose: null,
+    trFromSlot: null,
+    trTarget: null,
+    trT: 0,
+    trDur: 0,
+    pendingAnim: null,
+    pendingWait: 0,
+    dmgTriggered: false,
+  };
+}
+
+function _timeToLoopAnchor(meta, st) {
+  if (!meta || meta.frames <= 1 || !(meta.fps > 0) || meta.loop === false || meta.once) return 0;
+  const rate = meta.fps * (st.jitter || 1);
+  const raw = (st.animT * rate + (st.phase || 0) * meta.frames) % meta.frames;
+  const pos = raw < 0 ? raw + meta.frames : raw;
+  if (pos < 0.05 || pos > meta.frames - 0.05) return 0;
+  return (meta.frames - pos) / rate;
+}
+
+function _clearCombatTransition(st) {
+  st.trKey = null;
+  st.trFromPose = null;
+  st.trToPose = null;
+  st.trFromSlot = null;
+  st.trTarget = null;
+  st.trT = 0;
+  st.trDur = 0;
+  st.pendingAnim = null;
+  st.pendingWait = 0;
+}
+
+/**
+ * Step a combat unit's pose-anchor FSM (pure presentation layer, zero gameplay-state mutation):
+ *   1. Exit-phase alignment capped at `maxPhaseWait` (default 0.12s);
+ *   2. Dedicated reverse-clip turnaround at `(1 - u) * revDur` when `u < reverseHandoffU` (never reverse-play);
+ *   3. One-shot `onDmg` transition trigger & persistent `dmgTriggered` lock;
+ *   4. Deterministic `bypass` (high speed >= 4x / fast-forward) leaving zero stale transition state;
+ *   5. Graceful fallback to direct steady-state switch whenever a transition clip is missing/unloaded.
+ */
+export function stepCombatPoseFsm(
+  st,
+  {
+    spec,
+    targetSlot = 'idle',
+    dt = 0,
+    getClip = null,
+    bypass = false,
+    triggerDmg = false,
+    urgentSlots = ['melee', 'dmg'],
+    maxPhaseWait = COMBAT_FSM_DEFAULTS.maxPhaseWait,
+    minDwellSec = COMBAT_FSM_DEFAULTS.minDwellSec,
+    reverseHandoffU = COMBAT_FSM_DEFAULTS.reverseHandoffU,
+  } = {},
+) {
+  if (!st || !spec) return st;
+  const lookup = (clipKey) => (clipKey && getClip ? getClip(clipKey) : null);
+  const lookupTr = (fromSlot, fromPose, toSlot, toPose) => {
+    const k = combatTransitionKeyOf(spec, fromSlot, fromPose, toSlot, toPose);
+    const hit = lookup(k);
+    return (hit && hit.frames > 1 && hit.fps > 0) ? { key: k, meta: hit } : null;
+  };
+
+  if (triggerDmg && !st.dmgTriggered) {
+    st.dmgTriggered = true;
+    if (!bypass && spec.onDmg) {
+      const dm = lookup(spec.onDmg);
+      if (dm && dm.frames > 1 && dm.fps > 0) {
+        st.pendingAnim = null;
+        st.pendingWait = 0;
+        st.trKey = spec.onDmg;
+        st.trFromPose = st.pose || combatPoseOf(spec, st.anim);
+        st.trToPose = combatPoseOf(spec, targetSlot);
+        st.trFromSlot = st.anim;
+        st.trTarget = targetSlot;
+        st.trT = 0;
+        st.trDur = dm.frames / dm.fps;
+        return st;
+      }
+    }
+  }
+
+  if (bypass) {
+    if (st.trKey || st.pendingAnim) _clearCombatTransition(st);
+    if (st.anim !== targetSlot) {
+      st.anim = targetSlot;
+      st.pose = combatPoseOf(spec, targetSlot);
+      st.animT = 0;
+      st.stayT = 0;
+    }
+    return st;
+  }
+
+  if (st.trKey) {
+    st.trT += dt;
+    const dur = Math.max(1e-4, st.trDur || 0.01);
+    if (st.trT >= dur) {
+      const settledSlot = st.trTarget || targetSlot;
+      const settledPose = st.trToPose || combatPoseOf(spec, settledSlot);
+      _clearCombatTransition(st);
+      st.anim = settledSlot;
+      st.pose = settledPose;
+      st.animT = 0;
+      st.stayT = 0;
+      return st;
+    }
+    if (targetSlot !== st.trTarget && st.trKey !== spec.onDmg) {
+      const u = Math.max(0, Math.min(1, st.trT / dur));
+      const wantPose = combatPoseOf(spec, targetSlot);
+      if (wantPose === st.trToPose && targetSlot !== st.trFromSlot) {
+        st.trTarget = targetSlot;
+      } else if ((targetSlot === st.trFromSlot || wantPose === st.trFromPose) && u < reverseHandoffU) {
+        const rev = lookupTr(st.trTarget, st.trToPose, targetSlot, wantPose);
+        if (rev && rev.key !== st.trKey) {
+          const revDur = rev.meta.frames / rev.meta.fps;
+          const prevToPose = st.trToPose;
+          const prevTarget = st.trTarget;
+          st.trKey = rev.key;
+          st.trFromPose = prevToPose;
+          st.trToPose = wantPose;
+          st.trFromSlot = prevTarget;
+          st.trTarget = targetSlot;
+          st.trDur = revDur;
+          st.trT = (1 - u) * revDur;
+        }
+      }
+    }
+    return st;
+  }
+
+  st.animT += dt;
+  st.stayT = (st.stayT || 0) + dt;
+  if (st.anim === targetSlot) {
+    st.pendingAnim = null;
+    st.pendingWait = 0;
+    return st;
+  }
+
+  const urgent = urgentSlots.includes(targetSlot);
+  if (!urgent && st.stayT < minDwellSec && st.pendingAnim == null) {
+    return st;
+  }
+
+  const curClipKey = (spec.anims && spec.anims[st.anim]) || st.anim;
+  const curMeta = lookup(curClipKey);
+  const rem = _timeToLoopAnchor(curMeta, st);
+  if (!urgent && rem > 0.001 && rem <= maxPhaseWait && (st.pendingWait || 0) < maxPhaseWait) {
+    st.pendingAnim = targetSlot;
+    st.pendingWait = (st.pendingWait || 0) + dt;
+    return st;
+  }
+
+  const curSlot = st.anim || 'idle';
+  const curPose = st.pose || combatPoseOf(spec, curSlot);
+  const nextPose = combatPoseOf(spec, targetSlot);
+  st.pendingAnim = null;
+  st.pendingWait = 0;
+  const tr = lookupTr(curSlot, curPose, targetSlot, nextPose);
+  if (tr) {
+    st.trKey = tr.key;
+    st.trFromPose = curPose;
+    st.trToPose = nextPose;
+    st.trFromSlot = curSlot;
+    st.trTarget = targetSlot;
+    st.trT = 0;
+    st.trDur = tr.meta.frames / tr.meta.fps;
+    return st;
+  }
+  st.anim = targetSlot;
+  st.pose = nextPose;
+  st.animT = 0;
+  st.stayT = 0;
+  return st;
+}
+
+/**
+ * Zero-delay death preemption resolver: selects the best matching death clip (`hitDmg`, `hitMelee`,
+ * `hitShoot`, or `hit`) based on real-time pose — including mid-transition progress (`u < 0.5`).
+ */
+export function resolveCombatDeathClip(spec, st, isReady = () => true) {
+  if (!spec) return null;
+  const an = spec.anims || {};
+  const ok = (k) => Boolean(k && isReady(k));
+  const anim = st ? st.anim : 'idle';
+  if (anim === 'dmg' || (st && st.dmgTriggered && st.trKey && st.trKey === spec.onDmg)) {
+    return ok(an.hitDmg) ? an.hitDmg : null;
+  }
+  if (!an.hitShoot && !an.hitMelee) return ok(an.hit) ? an.hit : null;
+
+  let curPose;
+  if (st && st.trKey && st.trDur > 0) {
+    curPose = (st.trT / st.trDur) < 0.5 ? st.trFromPose : st.trToPose;
+  } else if (st && st.pose) {
+    curPose = st.pose;
+  } else {
+    curPose = combatPoseOf(spec, anim);
+  }
+
+  let mode;
+  if (curPose === 'melee' || anim === 'melee') mode = 'melee';
+  else if (curPose === 'shoot' || anim === 'attack' || anim === 'moveShoot') mode = 'shoot';
+  else mode = spec.carry || 'shoot';
+
+  const order = mode === 'melee' ? [an.hitMelee, an.hit, an.hitShoot] : [an.hitShoot, an.hit, an.hitMelee];
+  return order.find(ok) || null;
 }

@@ -69,9 +69,8 @@ python3 scripts/ai_studio_video_runner.py --specs specs.json --out-dir videos/ \
 
 ---
 
-## 5. Using Other Video Backends (Veo API, Runway, Kling, Wan, ComfyUI)
+## 5. Dual-Backend Fallback (Google Flow) & Other Video Backends
 
 Everything downstream of `videos/*.mp4` is **100% vendor-agnostic**:
-- Export `1280×720` (16:9) MP4s (`H.264`, 24–30 fps) with `first = last = plate.png` (loops) or `first = A.png, last = B.png` (morphs).
-- Place them in `work/videos/<uid>_<clip>.mp4` (or `<morph_id>.mp4`).
-- Run `extract_video_qc.py` → `video_to_strips.py` → `qa_sprite_loops.py` identically!
+- **Primary → Secondary Fallback (AI Studio → Google Flow)**: Run zero-cost AI Studio multi-endpoint rotation first (`exit 42` when daily quotas exhaust). For urgent large batches (e.g., 100+ combat transition strips), obtain explicit user approval before switching remaining clips to **Google Flow** (`Omni 1.2 Flash`, `720p x1`), binding exact lossless first & last keyframe PNG plates and enforcing a credit-usage guard per batch.
+- **Other Backends (Veo API, Runway, Kling, Wan, ComfyUI)**: Export `1280×720` (16:9) MP4s (`H.264`, 24–30 fps) with `first = last = plate.png` (loops) or `first = A.png, last = B.png` (transitions/morphs), place them in `work/videos/<uid>_<clip>.mp4`, and run `extract_video_qc.py` → `video_to_strips.py` → `qa_sprite_loops.py` identically.

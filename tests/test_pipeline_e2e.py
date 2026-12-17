@@ -107,7 +107,8 @@ def write_mp4(frames_rgb: list[np.ndarray], out_path: Path, fps: float = 24.0) -
         wr.release()
 
 
-def test_chroma_and_affine(tmp: Path) -> None:
+def test_chroma_and_affine(tmp_path: Path) -> None:
+    tmp = tmp_path
     char = draw_character_rgba(160, 180)
     # Add an isolated far speck & a near detached arrow tip (tests vectorized rescue!)
     for key, bg in (("magenta", (255, 0, 255)), ("green", (0, 255, 0))):
@@ -148,7 +149,8 @@ def test_chroma_and_affine(tmp: Path) -> None:
     print(f"[PASS] test_chroma_and_affine (drift {before} -> {after})")
 
 
-def test_static_weapon_and_cards(tmp: Path) -> None:
+def test_static_weapon_and_cards(tmp_path: Path) -> None:
+    tmp = tmp_path
     raw = tmp / "static_raw"
     out = tmp / "static_out"
     chk = tmp / "static_chk"
@@ -220,7 +222,8 @@ def test_static_weapon_and_cards(tmp: Path) -> None:
     print("[PASS] test_static_weapon_and_cards")
 
 
-def test_wheel_spin_and_cantilever(tmp: Path) -> None:
+def test_wheel_spin_and_cantilever(tmp_path: Path) -> None:
+    tmp = tmp_path
     # Draw synthetic wooden wagon with two 10-spoke wheels
     im = Image.new("RGBA", (320, 220), (0, 0, 0, 0))
     dr = ImageDraw.Draw(im)
@@ -260,7 +263,8 @@ def test_wheel_spin_and_cantilever(tmp: Path) -> None:
     print("[PASS] test_wheel_spin_and_cantilever")
 
 
-def test_video_pipeline_all_3_modes(tmp: Path) -> None:
+def test_video_pipeline_all_3_modes(tmp_path: Path) -> None:
+    tmp = tmp_path
     prod = tmp / "prod"
     plates = tmp / "plates"
     videos = tmp / "videos"
@@ -390,7 +394,8 @@ def test_video_pipeline_all_3_modes(tmp: Path) -> None:
     print("[PASS] test_video_pipeline_all_3_modes")
 
 
-def test_prompt_linter_and_examples(tmp: Path) -> None:
+def test_prompt_linter_and_examples(tmp_path: Path) -> None:
+    tmp = tmp_path
     # All shipped example specs MUST pass linter cleanly!
     for ex in ("map_units_specs.example.json", "combat_specs.example.json", "morph_specs.example.json"):
         run_cli("prompt_linter.py", "--specs", str(SKILL_DIR / "examples" / ex), "--strict")
@@ -421,7 +426,8 @@ def test_prompt_linter_and_examples(tmp: Path) -> None:
     print("[PASS] test_prompt_linter_and_examples")
 
 
-def test_installer_and_port_picker(tmp: Path) -> None:
+def test_installer_and_port_picker(tmp_path: Path) -> None:
+    tmp = tmp_path
     fake_proj = tmp / "my_new_game"
     fake_proj.mkdir()
     p1 = subprocess.run([sys.executable, str(REPO_ROOT / "install.py"), "--target", str(fake_proj)], capture_output=True, text=True)
@@ -442,7 +448,8 @@ def test_installer_and_port_picker(tmp: Path) -> None:
     print(f"[PASS] test_installer_and_port_picker (port={port})")
 
 
-def test_atlas_packing_extrusion_and_foot_jitter(tmp: Path) -> None:
+def test_atlas_packing_extrusion_and_foot_jitter(tmp_path: Path) -> None:
+    tmp = tmp_path
     import pack_atlas as pa
 
     # Build 3 frames: 2 identical hold frames + 1 shifted frame to verify dedup aliasing & extrusion
